@@ -212,7 +212,7 @@ _load_env
 # DRAFT=dflash2 (tools/dflash2.py) is the only value with a gate: a card that is
 # too small is refused here, before a download exists.
 VENV=".venv"
-ENGINE_VERSION="1.6.0"
+ENGINE_VERSION="1.6.7"   # local: we run 1.6.7 (upstream default is 1.6.0)
 _wheel_engine=(--engine-version "$ENGINE_VERSION")
 _extra_pkgs=(transformers)   # tools/dflash2.py EXTRA_PACKAGES
 _extra_probe=", transformers"

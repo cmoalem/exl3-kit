@@ -28,7 +28,7 @@ import sys
 from pathlib import Path
 
 DRAFT = "dflash2"
-ENGINE_VERSION = "1.6.0"
+ENGINE_VERSION = "1.6.7"   # local: we run 1.6.7 (upstream default is 1.6.0)
 VENV_NAME = ".venv"
 
 # Installed next to the kit's own server libraries. 1.4.4 got transformers

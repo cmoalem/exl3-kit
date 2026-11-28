@@ -424,6 +424,13 @@ def build_model(argv, use_draft = True):
             # num_draft_tokens defaults to the draft model's arch-declared
             # default_draft_size (MTP head: 4). Must
             # match model_init's max_history sizing, which reads the same caps.
+            # Local (2026-11-25): adaptive draft window. A fixed 4-token window
+            # goes net-negative at long context (verification sweep compute-bound
+            # + dropping acceptance); the confidence calibrator truncates the
+            # window when estimated acceptance falls below draft_confidence (0.4).
+            # Burn-in (64 labels) = full window, so initial behavior is unchanged.
+            # A/B 2026-11-25: +23% @33k, +43% @64k, neutral short. Keep enabled.
+            dynamic_draft_tokens = True,
         )
     else:
         model, config, cache, tokenizer = model_init.init(args, progress = True)
@@ -538,18 +545,39 @@ def normalize_messages(messages):
     return out
 
 
-def split_reasoning(text):
+def split_reasoning(text, started_in_think = True):
     """Split Qwen reasoning from content. Generation starts inside <think>
     (the chat template ends with it), so text before </think> is reasoning.
+    When the block is never closed (max_tokens, a stop sequence, or the model
+    simply not closing it) everything generated is still reasoning: calling it
+    content leaks private chain-of-thought into the answer. started_in_think is
+    False only when thinking was off, where the answer starts immediately.
     Returns (reasoning, content) with markers stripped."""
     close = text.find("</think>")
     if close >= 0:
         reasoning = text[:close]
-        content = text[close + len("</think>"):]
+        content = text[close + len("</think>")]
         return reasoning.lstrip().removeprefix("<think>").strip(), content.strip("\n")
-    if text.lstrip().startswith("<think>"):
-        return text.lstrip()[len("<think>"):].strip(), ""
+    body = text.lstrip()
+    if body.startswith("<think>"):
+        return body[len("<think>"):].strip(), ""
+    if started_in_think:
+        return body.strip(), ""
     return "", text
+
+NO_ANSWER_NOTE = ("[No answer: the model used its whole token budget on reasoning "
+                  "before writing an answer. Raise max_tokens, or send "
+                  "reasoning_effort=\"none\" (chat_template_kwargs "
+                  "{\"enable_thinking\": false}) for a direct reply.]")
+
+
+def degraded_content(reasoning, content, finish):
+    """An answer that is empty only because thinking ate the budget is a silent
+    trap: clients see '' and cannot tell it from a broken server. Say so.
+    finish_reason is left as the engine reported it."""
+    if content or not reasoning:
+        return content
+    return NO_ANSWER_NOTE if finish == "length" else content
 
 
 def build_tool_schemas(tools):
@@ -737,7 +765,8 @@ def template_effort(tokenizer, effort):
 def generate_full(generator, tokenizer, messages, max_tokens, temperature,
                   top_p, top_k, seed, tools, tool_choice = None, stop = None,
                   on_text = None, enable_thinking = True, should_stop = None,
-                  reasoning_effort = None, rid = None, streaming = False):
+                  reasoning_effort = None, rid = None, streaming = False,
+                  rep_pen = 1.0):
     """Blocking generation; returns (text, tool_calls, finish, p_toks, o_toks,
     reasoning, content). rid/streaming only label the per-request stats line
     (see _report_request); defaulted so existing callers are unaffected."""
@@ -802,7 +831,8 @@ def generate_full(generator, tokenizer, messages, max_tokens, temperature,
         nonlocal text, reason, attempt
         text = ""
         reason = "max_new_tokens"
-        sampler = ComboSampler(temperature = temperature, top_k = top_k, top_p = top_p)
+        sampler = ComboSampler(temperature = temperature, top_k = top_k, top_p = top_p,
+                               rep_p = rep_pen)
         stop_conditions = ["<|im_end|>", tokenizer.eos_token_id] + (stop or [])
         job = Job(input_ids = input_ids, max_new_tokens = max_tokens,
                   stop_conditions = stop_conditions,
@@ -895,7 +925,7 @@ def generate_full(generator, tokenizer, messages, max_tokens, temperature,
         finish = {"max_new_tokens": "length", "eos": "stop",
                   "stop_condition": "stop", "banned": "content_filter",
                   "cancelled": "stop"}.get(reason, "stop")
-    reasoning, content = split_reasoning(content)
+    reasoning, content = split_reasoning(content, enable_thinking)
     return text, calls, finish, prompt_toks, out_toks, reasoning, content
 
 
@@ -961,6 +991,11 @@ def parse_request(body):
     temperature = float(body.get("temperature", 0.6))
     top_p = float(body.get("top_p", 0.95))
     top_k = int(body.get("top_k", 20))
+    # Local (2026-09-18): repetition-penalty passthrough. The kit shipped no
+    # rep-pen support; deep-context sessions (~160k) degenerated into loops.
+    # Request field wins; REP_PEN env is the server-wide default (1.0 = off).
+    rep_pen = float(body.get("repetition_penalty",
+                    os.environ.get("REP_PEN", "1.0")))
     seed = body.get("seed")
     tools = body.get("tools") or None
     stop = body.get("stop")
@@ -985,7 +1020,7 @@ def parse_request(body):
     return dict(
         messages = normalize_messages(messages),
         max_tokens = max_tokens, temperature = temperature,
-        top_p = top_p, top_k = top_k,
+        top_p = top_p, top_k = top_k, rep_pen = rep_pen,
         seed = int(seed) if seed is not None else None,
         tools = tools,
         tool_choice = body.get("tool_choice"),
@@ -1029,7 +1064,7 @@ async def chat_completions(request):
                 req["max_tokens"], req["temperature"], req["top_p"], req["top_k"],
                 req["seed"], req["tools"], req["tool_choice"], req["stop"],
                 None, req["enable_thinking"], None,
-                req["reasoning_effort"], rid = cid)
+                req["reasoning_effort"], rid = cid, rep_pen = req["rep_pen"])
         except AssertionError as e:
             return web.json_response(
                 {"error": {"message": f"context/cache: {e}", "type": "invalid_request_error"}},
@@ -1038,6 +1073,7 @@ async def chat_completions(request):
             return web.json_response(
                 {"error": {"message": str(e), "type": "invalid_request_error"}},
                 status = 400)
+        content = degraded_content(reasoning, content, finish)
         msg = {"role": "assistant", "content": content or None}
         if reasoning:
             msg["reasoning_content"] = reasoning
@@ -1085,6 +1121,7 @@ async def chat_completions(request):
                     on_text = None if forced_choice else on_text,
                     enable_thinking = req["enable_thinking"],
                     reasoning_effort = req["reasoning_effort"],
+                    rep_pen = req["rep_pen"],
                     should_stop = gone.is_set,
                     rid = cid, streaming = True)
                 loop.call_soon_threadsafe(
@@ -1193,6 +1230,9 @@ async def chat_completions(request):
                 elif kind == "done":
                     calls, finish, reasoning, content, ptoks, otoks = payload
                     await flush_pending(final = True)
+                    note = degraded_content(reasoning, content, finish)
+                    if note and not content:
+                        await send({"content": note})
                     if forced_choice:
                         # Buffered path (no deltas were streamed): emit the
                         # authoritative complete result as deltas.
