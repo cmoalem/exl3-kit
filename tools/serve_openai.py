@@ -38,12 +38,12 @@ knob, default 1 s, 0 = off). They are for tail -f, not the record: the
 ` == stats` line stays authoritative, and phases shorter than the interval
 print no live line at all.
 
-Defaults match the serving convention: temperature 0.6, top-k 20, top-p 0.95,
+Defaults match the serving convention: temperature 1.0, top-k 20, top-p 0.95,
 thinking enabled (reasoning arrives inline in `<think>`), speculative
 drafting active (drafter chosen via -dm, see above).
 Concurrency: requests are serialized (batch-1 draft); concurrent callers queue.
 
-Tool calling (Qwen3.8 XML format):
+Tool calling (Qwen4 XML format):
   - `tools` (OpenAI function specs) are rendered by the model's HF chat template
     (system "# Tools" section). `tool_choice` is accepted; required/specific
     choices are enforced with an explicit system directive.
@@ -58,17 +58,17 @@ Tool calling (Qwen3.8 XML format):
 
 Launch (from repo root; 16 GB NVIDIA recipe):
   .venv/bin/python tools/serve_openai.py \
-      -m models/Qwen3.8-27B-EXL3-2.0bpw -gs 14.7 -cs 199936 -cq 8,4 --port 8888
+      -m models/Qwen4-35B-A3B-EXL3-2.0bpw -gs 14.7 -cs 262144 -cq 4 --port 8888
 """
-import argparse, asyncio, json, os, re, sys, time, threading, uuid
+import argparse, asyncio, atexit, json, os, re, sys, time, threading, uuid
 import token_budget          # tools/token_budget.py: cache-fit clamp on max_tokens
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from aiohttp import web
 
-MODEL_DIR = "models/Qwen3.8-27B-EXL3-2.0bpw"
+MODEL_DIR = "models/Qwen4-35B-A3B-EXL3-2.0bpw"
 DRAFT_DIR = "mtp"   # default drafting method: MTP head (no external draft model)
 PORT = 8888
-MODEL_ID = "qwen3.8-27b-exl3-2.0bpw"
+MODEL_ID = "qwen4-35b-a3b-exl3-2.0bpw"
 
 gen_lock = threading.Lock()          # serialize generation (batch-1 draft)
 vision = {"model": None, "max_pixels": 1048576, "reason": "not loaded"}
@@ -176,6 +176,11 @@ def _report_request(rid, streaming, prompt_toks, out_toks, attempt, retried,
 
 
 PROGRESS_EVERY = 1.0    # seconds between live progress lines within a phase
+
+# Local (2026-12-07): engine-native loop guard (exllamav3 1.7.0, generator/loop_detect.py).
+# LOOP_STOP=1 enables the defaults (fires on ~8 repetitions spanning >=8192 tokens);
+# LOOP_STOP=0 (default) leaves the engine exactly as upstream ships it.
+LOOP_STOP = os.environ.get("LOOP_STOP", "0").strip().lower() in ("1", "true", "yes", "on")
 
 
 class _LiveProgress:
@@ -366,7 +371,26 @@ def _quiet_triton():
         if leftover and not _is_triton_remark(leftover):
             os.write(saved, buf)
 
-    threading.Thread(target = pump, daemon = True, name = "quiet-triton").start()
+    t = threading.Thread(target = pump, daemon = True, name = "quiet-triton")
+    t.start()
+
+    def _flush_on_exit():
+        try:
+            sys.stderr.flush()
+        except Exception:
+            pass
+        try:
+            os.dup2(saved, 2)       # closes pipe write end so pump sees EOF
+        except OSError:
+            pass
+        t.join(timeout = 1.0)
+        for fd in (saved, rfd):
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+
+    atexit.register(_flush_on_exit)
 
 
 def _cap_process_vram(gb):
@@ -393,6 +417,67 @@ def _cap_process_vram(gb):
           f"{total / 1024**3:.1f} GB device)", flush = True)
 
 
+def _patch_exl3_gated_residual():
+    """Backport turboderp-org/exllamav3#694 onto ExLlamaV3 v1.7.0.
+
+    Published Qwen4-35B-A3B and Cyber-Frost-35B EXL3 checkpoints store
+    GatedResidual's input_mix_weight_{down,up} projections as EXL3 trellis
+    tensors instead of dense .weight tensors. ExLlamaV3 v1.7.0 only looks for
+    .weight and fails with ValueError; upstream PR #694 (merged to dev after
+    v1.7.0) adds _load_proj_weight() to reconstruct them on load.
+    No-op once the installed engine already carries _load_proj_weight.
+    """
+    try:
+        from exllamav3.modules import hyperconnections as _hc
+    except ImportError:
+        return False
+    GatedResidual = getattr(_hc, "GatedResidual", None)
+    if GatedResidual is None or hasattr(GatedResidual, "_load_proj_weight"):
+        return False
+
+    import torch
+    from exllamav3.modules.linear import Linear
+
+    @staticmethod
+    def _load_proj_weight(config, key_prefix: str, device: torch.device) -> torch.Tensor:
+        stc = config.stc
+        w_key = f"{key_prefix}.weight"
+        if stc.has_tensor(w_key) or not stc.has_tensor_group(
+            key_prefix, [["sv", "svh"], ["su", "suh"], "trellis"]
+        ):
+            return stc.get_tensor(w_key, device, no_defer = True, arena = False)
+
+        # Fallback for checkpoints with EXL3-quantized hyper-connection projections
+        trellis_key = f"{key_prefix}.trellis"
+        shape = stc.find_stc(trellis_key).get_tensor_meta(trellis_key)[trellis_key]["shape"]
+        in_f, out_f = shape[0] * 16, shape[1] * 16
+        recon_dev = device if device.type != "cpu" else (
+            torch.device("cuda") if torch.cuda.is_available() else device
+        )
+        with stc.eager_load():
+            lin = Linear(config, key_prefix, in_f, out_f, qmap = None, pad_to = 16)
+            lin.load(recon_dev)
+            w = lin.inner.get_weight_tensor().T.to(device = device, dtype = torch.half).contiguous()
+            lin.unload()
+        return w
+
+    def _patched_load(self, device: torch.device, keep_source_weights: bool = False, **kwargs):
+        super(GatedResidual, self).load(device, **kwargs)
+        stc = self.config.stc
+        self.norm_w_raw = stc.get_tensor(f"{self.key}.hc_norm.weight", device, no_defer = True)
+        down = self._load_proj_weight(self.config, f"{self.key}.input_mix_weight_down", device)
+        up = self._load_proj_weight(self.config, f"{self.key}.input_mix_weight_up", device)
+        inject = stc.get_tensor(
+            f"{self.key}.block_inject_weight.weight", device,
+            no_defer = True, arena = False,
+        ) if self.use_combine else None
+        self._prepare(down, up, inject, keep_source_weights)
+
+    GatedResidual._load_proj_weight = _load_proj_weight
+    GatedResidual.load = _patched_load
+    return True
+
+
 def build_model(argv, use_draft = True):
     from argparse import ArgumentParser
 
@@ -412,6 +497,7 @@ def build_model(argv, use_draft = True):
         pass
 
     from exllamav3 import model_init, Generator
+    _patch_exl3_gated_residual()
     parser = ArgumentParser()
     model_init.add_args(parser, add_draft_model_args = use_draft)
     args = parser.parse_args(argv)
@@ -429,7 +515,7 @@ def build_model(argv, use_draft = True):
             # + dropping acceptance); the confidence calibrator truncates the
             # window when estimated acceptance falls below draft_confidence (0.4).
             # Burn-in (64 labels) = full window, so initial behavior is unchanged.
-            # A/B 2026-11-25: +23% @33k, +43% @64k, neutral short. Keep enabled.
+            # A/B 2026-11-25 on the dense B27 kit: +23% @33k, +43% @64k, neutral short.
             dynamic_draft_tokens = True,
         )
     else:
@@ -439,7 +525,7 @@ def build_model(argv, use_draft = True):
 
 
 def load_vision(config, max_pixels):
-    """Load the checkpoint's vision tower (Qwen3.8: 27 layers, 3-bit, ~0.3 GB)
+    """Load the checkpoint's vision tower (Qwen4: BF16 vision tower)
     after the text model. Never fatal: on failure the server stays text-only."""
     vision["max_pixels"] = int(max_pixels)
     if not getattr(config, "vision", None):
@@ -546,7 +632,7 @@ def normalize_messages(messages):
 
 
 def split_reasoning(text, started_in_think = True):
-    """Split Qwen reasoning from content. Generation starts inside <think>
+    """Split Qwen reasoning from content. Generation starts inside  thinking
     (the chat template ends with it), so text before </think> is reasoning.
     When the block is never closed (max_tokens, a stop sequence, or the model
     simply not closing it) everything generated is still reasoning: calling it
@@ -557,13 +643,14 @@ def split_reasoning(text, started_in_think = True):
     if close >= 0:
         reasoning = text[:close]
         content = text[close + len("</think>"):]
-        return reasoning.lstrip().removeprefix("<think>").strip(), content.strip("\n")
+        return reasoning.lstrip().removeprefix(" thinking").strip(), content.strip("\n")
     body = text.lstrip()
-    if body.startswith("<think>"):
-        return body[len("<think>"):].strip(), ""
+    if body.startswith(" thinking"):
+        return body[len(" thinking"):].strip(), ""
     if started_in_think:
         return body.strip(), ""
     return "", text
+
 
 NO_ANSWER_NOTE = ("[No answer: the model used its whole token budget on reasoning "
                   "before writing an answer. Raise max_tokens, or send "
@@ -837,7 +924,11 @@ def generate_full(generator, tokenizer, messages, max_tokens, temperature,
         job = Job(input_ids = input_ids, max_new_tokens = max_tokens,
                   stop_conditions = stop_conditions,
                   sampler = sampler, seed = seed,
-                  embeddings = embeddings)
+                  embeddings = embeddings,
+                  # Local (2026-12-07): runaway guard, engine-native in 1.7.0.
+                  # The detector fires on ~8 repetitions over >=8192 tokens, so it
+                  # stops degenerating long answers, not short ones. Off by default.
+                  stop_on_loop = LOOP_STOP)
         prefill_seen = 0
         eos = {}      # engine per-stage timings, filled from the final EOS result
         live = _LiveProgress(_req_tag(rid, streaming), prompt_toks)
@@ -988,7 +1079,7 @@ def parse_request(body):
     # generate_full keeps a large value from being rejected at admission.
     max_tokens = int(body.get("max_tokens") or
                      body.get("max_completion_tokens") or token_budget.DEFAULT_MAX_TOKENS)
-    temperature = float(body.get("temperature", 0.6))
+    temperature = float(body.get("temperature", 1.0))
     top_p = float(body.get("top_p", 0.95))
     top_k = int(body.get("top_k", 20))
     # Local (2026-09-18): repetition-penalty passthrough. The kit shipped no

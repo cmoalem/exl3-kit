@@ -154,24 +154,24 @@ def cuda_tag(driver_index_url: str = "") -> str:
 
 # --------------------------------------------------- the engine's release -----
 
-# What turboderp-org/exllamav3 v1.6.7 actually published. Written down rather
+# What turboderp-org/exllamav3 v1.7.0 actually published. Written down rather
 # than discovered, because setup has to be able to say what it will do before
 # it has a network - and because the answer has to be exact.
 #
 # Why exact: the CUDA line and the torch version live in the wheel's *local
-# version* ("1.6.0+cu128.torch2.10.0"), which pip does not match against
+# version* ("1.7.0+cu128.torch2.10.0"), which pip does not match against
 # anything. Point pip at the release with --find-links and it filters on the
 # Python and platform tags only, then takes the highest version string - so a
 # torch 2.10 venv is happily handed the torch2.11 build, and the failure comes
 # later as an undefined-symbol ImportError that reads like a corrupt install.
 # So the wheel is resolved here and pip is given one URL it cannot argue with.
 ENGINE_PACKAGE = "exllamav3"
-ENGINE_VERSION = "1.6.7"   # local: we run 1.6.7 (upstream default is 1.6.0)
+ENGINE_VERSION = "1.7.0"
 ENGINE_RELEASE = ("https://github.com/turboderp-org/exllamav3/releases/download/"
                   f"v{ENGINE_VERSION}/")
 
 # cuda line -> torch version -> the cp tags built for it (same on both platforms).
-# Taken from the v1.6.7 release's asset list (identical matrix to v1.6.0). The ROCm wheels in that release are
+# Taken from the v1.7.0 release's asset list. The ROCm wheels in that release are
 # not listed; the kit is NVIDIA only.
 ENGINE_WHEELS: dict[str, dict[str, tuple[str, ...]]] = {
     "cu128": {
@@ -206,10 +206,12 @@ ENGINE_WHEELS_LEGACY: dict[str, dict[str, tuple[str, ...]]] = {
         "2.11.0": ("cp312", "cp313", "cp314"),
     },
 }
-ENGINE_VERSION_PREV = "1.6.0"   # upstream's default; identical wheel matrix to 1.6.7
+# Local (2026-12-07): 1.6.7 is our rollback line. Its v1.6.7 asset matrix on cu132 is
+# identical to 1.7.0 (2.11/2.12/2.13 x cp310-314), so the table is shared.
+ENGINE_VERSION_PREV = "1.6.7"
 ENGINE_WHEELS_PREV = ENGINE_WHEELS
 ENGINE_TABLES = {ENGINE_VERSION: ENGINE_WHEELS, ENGINE_VERSION_PREV: ENGINE_WHEELS_PREV,
-                ENGINE_VERSION_LEGACY: ENGINE_WHEELS_LEGACY}
+                 ENGINE_VERSION_LEGACY: ENGINE_WHEELS_LEGACY}
 
 
 def _ver_key(v: str) -> tuple:

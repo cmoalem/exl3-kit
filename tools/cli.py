@@ -877,7 +877,7 @@ def cmd_doctor(a) -> int:
 # ------------------------------------------------------------------ argv ----
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
-        prog="simplex", description="Run the local Qwen3.8-27B kit.",
+        prog="simplex", description="Run the local Qwen4-35B-A3B kit.",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="Every verb takes --help.")
     sub = p.add_subparsers(dest="verb")

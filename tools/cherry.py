@@ -55,8 +55,8 @@ CHERRY_REPO = "CherryHQ/cherry-studio"
 
 PROVIDER_ID = "mia-qwen-local"
 PROVIDER_NAME = "Simplex (local)"
-FALLBACK_MODEL_ID = "qwen3.8-27b-exl3-2.0bpw"
-MODEL_NAME = "Qwen3.8-27B EXL3 2.0bpw"
+FALLBACK_MODEL_ID = "qwen4-35b-a3b-exl3-2.0bpw"
+MODEL_NAME = "Qwen4-35B-A3B EXL3 2.0bpw"
 MODEL_GROUP = "Qwen"
 API_KEY = "local"
 CHERRYAI_DEFAULT_UNIQUE_MODEL_ID = "cherryai::qwen"   # upstream seed default
@@ -113,7 +113,7 @@ def kit_model_id(cfg: dict[str, str] | None = None) -> str:
 
 
 def kit_model_name(model_id: str) -> str:
-    """Display name in Cherry, e.g. qwen3.8-27b-exl3-3.0bpw -> Qwen3.8-27B EXL3 3.0bpw."""
+    """Display name in Cherry, e.g. qwen4-35b-a3b-exl3-3.0bpw -> Qwen4-35B-A3B EXL3 3.0bpw."""
     parts = model_id.split("-")
     out = []
     for p in parts:

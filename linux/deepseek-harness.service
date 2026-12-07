@@ -1,0 +1,17 @@
+[Unit]
+Description=DeepSeek Harness Web UI
+Documentation=https://github.com/deepseek-ai/deepseek-harness
+After=network.target ollama.service
+
+[Service]
+Type=simple
+WorkingDirectory=/home/chafik_moalem
+Environment=HOME=/home/chafik_moalem
+Environment=DSH_HOME=/home/chafik_moalem/.dsh
+Environment=PATH=/home/chafik_moalem/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+ExecStart=/home/chafik_moalem/.local/bin/dsh web --no-open --host 127.0.0.1 --port 3080
+Restart=on-failure
+RestartSec=5s
+
+[Install]
+WantedBy=default.target

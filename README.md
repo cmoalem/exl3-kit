@@ -1,28 +1,29 @@
-<h1 align="center">Qwen3.8-27B on 16-32 GB Nvidia GPUs one-click install for Windows / Linux</h1>
+<h1 align="center">Qwen4-35B-A3B on 12-32 GB Nvidia GPUs one-click install for Windows / Linux</h1>
 
 <p align="center">
-  <img src="assets/intro.png" alt="Qwen3.8-27B one-click install" width="900" />
+  <img src="assets/intro-qwen4.png" alt="Qwen4-35B-A3B one-click install" width="900" />
 </p>
 
 <p align="center">
-  <sub>by <a href="https://x.com/MiaAI_lab">Mia'a AI Lab</a></sub>
+  <sub>by <a href="https://x.com/MiaAI_lab">Mia's AI Lab</a></sub>
   <br><br>
   <a href="https://github.com/sponsors/MiaAI-Lab" target="_blank" rel="noopener noreferrer" style="display:inline-block;margin:0 8px;vertical-align:middle;"><img src="https://img.shields.io/badge/Sponsor%20me%20on%20GitHub-181717?style=for-the-badge&logo=githubsponsors&logoColor=white" alt="Sponsor me on GitHub" height="28" style="height:28px;width:auto;vertical-align:middle;border:0;" /></a>
   <a href="https://x.com/MiaAI_lab" target="_blank" rel="noopener noreferrer" style="display:inline-block;margin:0 8px;vertical-align:middle;"><img src="https://img.shields.io/badge/Follow%20me%20on%20X-000000?style=for-the-badge&logo=x&logoColor=white" alt="Follow Mia on X" height="28" style="height:28px;width:auto;vertical-align:middle;border:0;" /></a>
 </p>
 
-A serving kit for [Qwen/Qwen3.8-27B](https://huggingface.co/Qwen/Qwen3.8-27B) in
-**[turboderp](https://huggingface.co/turboderp)**'s EXL3 quants, on one consumer
+A serving kit for [Qwen/Qwen4-35B-A3B](https://huggingface.co/Qwen/Qwen4-35B-A3B) using
+**[Mia-AiLab](https://huggingface.co/collections/Mia-AiLab/qwen4-35b)**'s EXL3 quants, on one consumer
 NVIDIA card. It picks a quant that fits the card it finds, installs its own Python
-environment, downloads the weights, serves an **OpenAI-compatible** endpoint, and
+environment (ExLlamaV3 v1.7.0), downloads the weights, serves an **OpenAI-compatible** endpoint, and
 opens a chat UI. Windows and Linux, same behaviour.
 
-It started as a 16 GB recipe — the 2.0 bpw quant is still that floor, and still the
-one thing here that is not turboderp's own upload ([Mia-AiLab/Qwen3.8-27B-EXL3-2.0bpw](https://huggingface.co/Mia-AiLab/Qwen3.8-27B-EXL3-2.0bpw),
-`SC_2.00bpw_H3_V3`). Everything from 2.5 bpw up is pulled from
-[turboderp/Qwen3.8-27B-exl3](https://huggingface.co/turboderp/Qwen3.8-27B-exl3)
-by revision. Which one you get is [decided by your VRAM](#what-the-launcher-picks-for-your-gpu),
-at setup, and you can change it any time.
+Every quant in the menu comes from the
+[Mia-AiLab Qwen4-35B collection](https://huggingface.co/collections/Mia-AiLab/qwen4-35b)
+(from `2.0bpw` at 10.46 GiB VRAM up to `24GB` / `4.0bpw` at 18.51 GiB VRAM; the
+same collection also includes `Cyber-Frost-35B-EXL3-*` quants, which can be used as
+a drop-in `HF_TARGET_REPO` override in `.env`). Which quant you get is
+[decided by your VRAM](#what-the-launcher-picks-for-your-gpu) at setup, and you can
+change it any time.
 
 > **Jump to your guide:** [Windows](#windows) · [Linux](#linux)
 
@@ -36,7 +37,7 @@ at setup, and you can change it any time.
 | Driver | 570 or newer (the default PyTorch build is cu128). |
 | Python | **3.11 or newer, 64-bit.** The only thing you install by hand. |
 | Node | **22.19+** from [nodejs.org](https://nodejs.org/) (current dsh). Older LTS (20) warns `EBADENGINE` and the chat UI may fail. Without Node, `/v1` still serves; the launcher says what is missing. |
-| Disk | 9.7–22.9 GB per quant (see the table below), plus several GB for the Python environment and PyTorch. |
+| Disk | 53.2–61.9 GB per quant (includes the 40.96 GB Engram PLE n-gram table streamed from disk by ExLlamaV3), plus several GB for the Python environment and PyTorch. |
 
 **Not needed:** CUDA Toolkit, Visual Studio Build Tools, Git. The engine arrives as a
 [prebuilt wheel](#prebuilt-wheels-no-compiler-needed); compiling is the fallback for
@@ -280,90 +281,53 @@ downstream follows it.
 | VRAM | what it offers (**bold** = pre-selected) |
 | --- | --- |
 | 12 GB | **2.0 bpw @ 33k**, text-only — the floor, and the whole menu |
-| 16 GB | 3.5 bpw @ 78k text-only · 3.0 bpw @ 118k with images · **2.5 bpw @ 176k with images** · 2.0 bpw @ 229k with images |
-| 24 GB | 6.0 bpw @ 84k text-only · 5.0 bpw @ 180k with images · **4.0 bpw @ 262k with images** · 3.5 and below at 262k with images |
-| 32 GB+ | the same menu as 24 GB — the top two rows are capped at what a prefill has actually survived, not at what the card could hold |
+| 16 GB | **2.67 bpw (`16GB`) @ 213k** text-only · 2.5 bpw @ 295k text-only · 2.0 bpw @ 410k with images |
+| 24 GB | **4.0 bpw (`24GB`) @ 344k with images** · 3.5 bpw @ 573k · 3.0 bpw @ 803k · 2.67 bpw @ 1016k · 2.5/2.0 bpw @ 1M |
+| 32 GB+ | **4.0 bpw (`24GB`) @ 1M (max) with images**, and all smaller quants at 1M |
 
-KV cache is **int4** on every profile the planner writes — measured within 0.001 KL
-of fp16, with no hardware requirement, so it runs on every supported GPU. (The
-`.env.example` template still ships `CACHE_QUANT=8,4`, which is the old hand-tuned
-2.0 bpw baseline below; picking a profile overwrites it.)
+KV cache is **int4** on every profile the planner writes — with Qwen4-35B-A3B's 10
+full-attention layers (2 KV heads), int4 KV cache costs only ~8 KB/token. (`.env.example`
+also defaults to `CACHE_QUANT=4`.)
 
 Each row's download size and the exact context it plans are printed by the planner
 itself, and it will do that for any card without you owning one:
 
 ```
-Windows:  .venv\Scripts\python.exe tools\profiles.py --list --vram 16
-Linux:    .venv/bin/python tools/profiles.py --list --vram 16
+Windows:  .venv\Scripts\python.exe tools\profiles.py --list --vram 16 --variant stock
+Linux:    .venv/bin/python tools/profiles.py --list --vram 16 --variant cyber
 ```
 
-### Where those numbers come from
+### Available quants in this installer
 
-Where a real prefill has been run at a stated budget, the menu offers what was
-measured rather than what the formula computes. The context was grown on a 14.7 GB
-budget until a prefill failed (2026-09-06), and the formula had been leaving a lot
-on the table:
+Both the console wizard and the web setup page ask you to choose **Stock**
+(`Qwen4-35B-A3B`) or **Cyber Abliterated** (`Cyber-Frost-35B`) first, and then
+show the quants from [Mia-AiLab/qwen4-35b](https://huggingface.co/collections/Mia-AiLab/qwen4-35b)
+that fit your GPU's VRAM. Every quant includes the built-in MTP head (`DRAFT=mtp`),
+BF16 vision tower (`model.visual.*`, ~0.87 GiB when `VISION=auto`; skipped when
+`VISION=off` for text-only / 12 GB GPUs), and disk-streamed Engram PLE n-gram
+embeddings.
 
-| budget | quant | planner offered | measured, text | measured, images |
-| --- | --- | --- | --- | --- |
-| 14.7 GB | 3.5 | 0 | 77824 | 41984 |
-| 14.7 GB | 3.0 | 69888 | 148480 | 117760 |
-| 14.7 GB | 2.5 | 186368 | 212224 | 176128 |
-| 22.1 GB | 6.0 | 8960 | 83712 | 57088 |
-| 22.1 GB | 5.0 | 163072 | 204800 | 179712 |
-| 22.1 GB | 4.0 | 262144 | 262144 | 262144 |
+#### Stock — `Qwen/Qwen4-35B-A3B`
 
-The formula's flat 2.6 GB overhead is a bound over every quant, so on any one of
-them it is slack — 3.5 bpw is the extreme case, priced out of a 16 GB card entirely
-by a formula that the card then ran at 78k tokens, and 6.0 bpw is not far behind at
-9k against 84k. Above the budget a row was measured under, the formula takes over
-again; below it, the measurement only ever lowers the answer.
+| Quant | Hugging Face Repo | GPU Weights (text / +vision) | Disk | Assistant KL vs BF16 |
+| --- | --- | ---: | ---: | ---: |
+| `4.0 bpw` | [Mia-AiLab/Qwen4-35B-A3B-EXL3-24GB](https://huggingface.co/Mia-AiLab/Qwen4-35B-A3B-EXL3-24GB) | 17.64 / 18.51 GiB | 61.9 GB | 0.01561 (*near-lossless*) |
+| `3.5 bpw` | [Mia-AiLab/Qwen4-35B-A3B-EXL3-3.5bpw](https://huggingface.co/Mia-AiLab/Qwen4-35B-A3B-EXL3-3.5bpw) | 15.77 / 16.64 GiB | 59.9 GB | 0.01987 (*excellent*) |
+| `3.0 bpw` | [Mia-AiLab/Qwen4-35B-A3B-EXL3-3.0bpw](https://huggingface.co/Mia-AiLab/Qwen4-35B-A3B-EXL3-3.0bpw) | 13.84 / 14.71 GiB | 57.8 GB | 0.02743 (*very good*) |
+| `2.67 bpw` | [Mia-AiLab/Qwen4-35B-A3B-EXL3-16GB](https://huggingface.co/Mia-AiLab/Qwen4-35B-A3B-EXL3-16GB) | 12.12 / 12.99 GiB | 56.0 GB | 0.03877 (*good (16GB)*) |
+| `2.5 bpw` | [Mia-AiLab/Qwen4-35B-A3B-EXL3-2.5bpw](https://huggingface.co/Mia-AiLab/Qwen4-35B-A3B-EXL3-2.5bpw) | 11.50 / 12.37 GiB | 55.3 GB | 0.04569 (*good*) |
+| `2.0 bpw` | [Mia-AiLab/Qwen4-35B-A3B-EXL3-2.0bpw](https://huggingface.co/Mia-AiLab/Qwen4-35B-A3B-EXL3-2.0bpw) | 9.59 / 10.46 GiB | 53.2 GB | 0.07526 (*fair*) |
 
-Two rows are also *capped* at their measurement: nothing has ever prefilled past
-204800 tokens on 5.0 bpw or 83712 on 6.0 bpw, at any budget, so neither plans past
-it. (Their older ceilings — 183296 for 5.0, "nothing survived" for 6.0 — came from a
-run with ~40 other processes on the card, and a clean run at a *tighter* budget beat
-both, which is how you tell contention from a ceiling.)
+#### Cyber Abliterated — `Blackfrost-AI/Cyber-Frost-35B`
 
-### How the default is chosen
-
-Bold above is the best quality that still has real context (≥ 128k), not the longest
-context. On a 16 GB card that is the 2.5 bpw row — 3.0 bpw is the better model, but
-it fits 118k there and only text-only, against a measured 176k with images one rung
-down. The pick also keeps images where it can: on a 24 GB card 5.0 bpw clears 128k
-only by dropping the vision tower, so the default steps one rung down to 4.0 bpw,
-which holds native context with images. One rung, never more — and answering
-"no images" puts 5.0 bpw back.
-
-Quants other than the 2.0 bpw baseline are pulled from turboderp's branches
-(`HF_REVISION`); their vision towers are unquantised (0.87 GB measured), which is
-why images are off on the tight profiles. The quality words come from turboderp's
-mean-KL-vs-bf16 figures: 2.0 → 0.35 *fair*, 2.5 → 0.30 *good*, 3.0 → 0.11 *better*,
-3.5 → 0.08 *very good*, 4.0 → 0.05 *very good*, 5.0 → 0.014 *excellent*,
-6.0 → 0.007 *near-lossless*.
-
-### The original 16 GB baseline
-
-A 16 GB board typically has about **14.7 GB free** after the driver. These are the
-hand-tuned settings the 2.0 bpw quant was validated on, and what `.env.example`
-still ships:
-
-| Knob | Value | Why |
-| --- | --- | --- |
-| `GPU_MEM_GB` | `14.7` | Process cap matching ~14.7 GB free on a 16 GB card |
-| `CONTEXT_SIZE` | `199936` | ~200k tokens (must be a multiple of the 256-token page size) |
-| `CACHE_QUANT` | `8,4` | int8 K / int4 V |
-| `DRAFT` | `mtp` (default) | MTP head inside the checkpoint; ~50 MB extra weights |
-
-Measured at load under that cap: CUDA **allocated 12.35 GiB**, **reserved 13.37
-GiB**; native `CONTEXT_SIZE=262144` **fails to boot**
-(`Insufficient VRAM in split for model and cache`). Weights on disk are ~9.7 GB; the
-rest is KV (16 full-attention layers), the MTP draft cache, GDN recurrent state and
-CUDA workspace.
-
-**If you have more than 16 GB:** let the profile planner do it — it already knows.
-By hand, a 24 GB card takes `CONTEXT_SIZE=262144` and `GPU_MEM_GB=22`. Do not do
-that on 16 GB.
+| Quant | Hugging Face Repo | GPU Weights (text / +vision) | Disk | Assistant KL vs BF16 |
+| --- | --- | ---: | ---: | ---: |
+| `4.0 bpw` | [Mia-AiLab/Cyber-Frost-35B-EXL3-24GB](https://huggingface.co/Mia-AiLab/Cyber-Frost-35B-EXL3-24GB) | 17.64 / 18.51 GiB | 61.5 GB | 0.01196 (*near-lossless*) |
+| `3.5 bpw` | [Mia-AiLab/Cyber-Frost-35B-EXL3-3.5bpw](https://huggingface.co/Mia-AiLab/Cyber-Frost-35B-EXL3-3.5bpw) | 15.77 / 16.64 GiB | 59.4 GB | 0.01577 (*excellent*) |
+| `3.0 bpw` | [Mia-AiLab/Cyber-Frost-35B-EXL3-3.0bpw](https://huggingface.co/Mia-AiLab/Cyber-Frost-35B-EXL3-3.0bpw) | 13.84 / 14.71 GiB | 57.4 GB | 0.02063 (*very good*) |
+| `2.67 bpw` | [Mia-AiLab/Cyber-Frost-35B-EXL3-16GB](https://huggingface.co/Mia-AiLab/Cyber-Frost-35B-EXL3-16GB) | 12.12 / 12.99 GiB | 56.0 GB | 0.02917 (*good (16GB)*) |
+| `2.5 bpw` | [Mia-AiLab/Cyber-Frost-35B-EXL3-2.5bpw](https://huggingface.co/Mia-AiLab/Cyber-Frost-35B-EXL3-2.5bpw) | 11.50 / 12.37 GiB | 55.3 GB | 0.03443 (*good*) |
+| `2.0 bpw` | [Mia-AiLab/Cyber-Frost-35B-EXL3-2.0bpw](https://huggingface.co/Mia-AiLab/Cyber-Frost-35B-EXL3-2.0bpw) | 9.59 / 10.46 GiB | 53.2 GB | 0.05549 (*fair*) |
 
 ---
 
@@ -444,7 +408,7 @@ workspace folder in it before the first message.
 | --- | --- |
 | Base URL | `http://127.0.0.1:8888/v1` (or host `http://127.0.0.1:8888` if the app appends `/v1` itself) |
 | API key | `local` (ignored) |
-| Model id | whatever `MODEL_ID` in `.env` says — e.g. `qwen3.8-27b-exl3-2.5bpw` for the 2.5 bpw quant. `simplex status` prints it, and so does `GET /v1/models`. |
+| Model id | whatever `MODEL_ID` in `.env` says — e.g. `qwen4-35b-a3b-exl3-2.5bpw` for the 2.5 bpw quant. `simplex status` prints it, and so does `GET /v1/models`. |
 
 Chatbox, Open WebUI, Continue, Cursor's custom endpoint, Cherry Studio (below), a
 `curl`, an SDK, another machine on your network — all of them work against that base
@@ -461,7 +425,7 @@ tools/RAG UI and are fine running Docker.
 curl http://127.0.0.1:8888/v1/chat/completions \
   -H "Content-Type: application/json" \
   -d '{
-    "model": "qwen3.8-27b-exl3-2.5bpw",
+    "model": "qwen4-35b-a3b-exl3-2.5bpw",
     "messages": [{"role": "user", "content": "What is the weather in Tel Aviv?"}],
     "tools": [{
       "type": "function",
@@ -483,10 +447,10 @@ Plain chat (no tools):
 ```bash
 curl http://127.0.0.1:8888/v1/chat/completions \
   -H "Content-Type: application/json" \
-  -d '{"model":"qwen3.8-27b-exl3-2.5bpw","messages":[{"role":"user","content":"Hi"}]}'
+  -d '{"model":"qwen4-35b-a3b-exl3-2.5bpw","messages":[{"role":"user","content":"Hi"}]}'
 ```
 
-**Images.** The quants keep Qwen3.8's vision tower and the server loads it by
+**Images.** The quants keep Qwen4's BF16 vision tower and the server loads it by
 default (`VISION=auto`), so you can send OpenAI `image_url` content parts — `data:`
 URLs or http(s) links. Pictures are downscaled to `IMAGE_MAX_PIXELS`
 (1 MP ≈ 1024 prompt tokens) before encoding. If the tower does not fit next to your
@@ -494,7 +458,7 @@ context under the VRAM cap, the Ready box says `Images: off` and the server keep
 running text-only — lower `CONTEXT_SIZE` and restart, or pick a quant whose profile
 says images are on. Video is not supported.
 
-Defaults: temperature 0.6, top-p 0.95, top-k 20, thinking on. One request at a time;
+Defaults: temperature 1.0, top-p 0.95, top-k 20, thinking on. One request at a time;
 extras queue.
 
 ### Per-request stats
@@ -602,7 +566,7 @@ Simplex looks for one in this order:
 
 Step 2 resolves to one exact URL rather than pointing pip at the release page, and
 that distinction matters. The CUDA line and torch version live in the wheel's *local
-version* (`1.6.0+cu128.torch2.10.0`), which pip does not match against anything:
+version* (`1.7.0+cu128.torch2.10.0`), which pip does not match against anything:
 given `--find-links` it filters on the Python and platform tags only, then takes the
 highest version string. A torch 2.10 environment would be handed the torch 2.11
 build, and the failure arrives later as an undefined-symbol `ImportError` that reads
@@ -627,119 +591,13 @@ That prints the venv's tags, the torch version and CUDA line found, and the whee
 would install. `wheels/README.md` covers the override cases and the recipe for
 building one yourself.
 
-**Engine version.** This kit requires **ExLlamaV3 v1.6.0**, for every `DRAFT` value.
-The quantized vision tower needs v1.4.4 or newer, and v1.6.0 is what the kit is
-validated against. The launchers install the git tag (or the matching release
-wheel), and both start paths refuse to run against any other version.
-**Upgrading from a kit that ran v1.4.4:** delete the old `.venv` folder (and
-`.venv-dflash2` if you have one) and start again; the first run rebuilds it with
-v1.6.0 and `transformers`. Weights in `models/` are kept.
+**Engine version.** This kit requires **ExLlamaV3 v1.7.0** (the release that adds
+Qwen4 MoE support), for every `DRAFT` value. The launchers install the `v1.7.0`
+git tag (or the matching release wheel), and both start paths refuse to run against
+any other version.
+**Upgrading from an older `.venv`:** delete the old `.venv` folder and start again;
+the first run rebuilds it with v1.7.0 and `transformers`. Weights in `models/` are kept.
 Engine: [ExLlamaV3](https://github.com/turboderp-org/exllamav3).
-
----
-
-## Optional: `DRAFT=dflash2` (32 GB cards)
-
-`DRAFT=dflash2` replaces the MTP head with a separate drafter, a DFlash2
-block-diffusion draft model. It is off by default. With `DRAFT` unset, `mtp` or
-`none` nothing below applies: same engine (1.6.0), same `.venv`, same flags, same
-downloads.
-
-```
-DRAFT=dflash2        in .env, then ./linux/start.sh      (Windows: see the limits below)
-DRAFT=mtp            in .env (or delete the line) to go back; nothing is reinstalled
-```
-
-What it does:
-
-- **Same environment.** The engine and `transformers` live in the one `.venv`, so
-  switching `DRAFT` back and forth reinstalls nothing. `transformers` is needed by
-  1.6.0's chat template, which no longer pulls it in (1.4.4 got it through
-  `flash-linear-attention`).
-- **Engine wheel.** Resolved exactly as in [Prebuilt wheels](#prebuilt-wheels-no-compiler-needed),
-  from a table of what the v1.6.0 release actually published (`tools/wheels.py`). If
-  no wheel fits, the fallback is a source build of the `v1.6.0` tag.
-- **Drafter.** [`r0b0tlab/Qwen3.8-27B-DFlash2-EXL3-4.00bpw`](https://huggingface.co/r0b0tlab/Qwen3.8-27B-DFlash2-EXL3-4.00bpw)
-  (about 1.25 GB) into `models/Qwen3.8-27B-DFlash2-EXL3-4.00bpw`, with the kit's
-  downloader, pinned to commit `265b5240592907d2d55ff0dc4d5f66569692604d`. The weight
-  file is checked against sha256 `e278f218318565562af07fc333045e411ffa0d83523f8224fc8c2d24d5a68223`
-  on every start. The server gets `--draft_model <that folder>`.
-- **Refused on small cards.** Below 30 GiB of VRAM it stops before the environment
-  or any download exists, says why, and exits non-zero. Any quant other than the kit's
-  4.0 bpw one is refused the same way, before any model is downloaded. 5.0 bpw is
-  not enabled: it was not measured on the kit's own 5.0 file.
-- **Measured settings.** For these runs `CONTEXT_SIZE`, `CACHE_QUANT` and
-  `GPU_MEM_GB` from `.env` are replaced by the ones the numbers below were measured
-  with, and `.env` itself is not changed:
-
-  | quant | `CONTEXT_SIZE` | `CACHE_QUANT` | `GPU_MEM_GB` | images |
-  | --- | --- | --- | --- | --- |
-  | 4.0 bpw | `262144` | `4` | `22.8` | `VISION=auto` |
-
-### What was measured
-
-One RTX 5090 (32 GB) on Linux, driver 610.43.02, power limit 450 W with the SM clock
-capped at 2200 MHz. Both sides ran the same `tools/serve_openai.py` with
-`--grid_size 22.8 --cache_quant 4 --vision auto`. *Default* below is the kit's previous default
-(ExLlamaV3 1.4.4 + MTP; the kit now ships 1.6.0 + MTP, see the depth table); *dflash2* is ExLlamaV3 1.6.0 + the drafter above. Decode
-tokens per second with RigMark 1.3.0 (commit `218c8ae`), median of 5 runs, thinking
-off. C1 is a single request, end to end.
-
-| | quant, context | code | prose | structured | C1 |
-| --- | --- | ---: | ---: | ---: | ---: |
-| 1.4.4 + MTP (previous default) | 4.0 bpw, 262144 | 180.0 | 103.3 | 205.9 | 155.0 |
-| dflash2 | 4.0 bpw, 262144 | 274.6 | 113.2 | 366.4 | 198.8 |
-
-Against the previous default that is +52.6 % code, +9.6 % prose, +78.0 % structured and +28.3 % C1. Structured
-output is the best case; prose gains the least.
-
-Quality, same questions, seed 42, thinking off (MMLU 200 questions, GSM8K 100):
-
-| quant | 1.4.4 + MTP | dflash2 |
-| --- | --- | --- |
-| 4.0 bpw | 80.0 % / 96 % | 79.5 % / 96 % |
-
-The differences are within one percentage point, which at this sample size is noise.
-
-Decode speed at depth, 4.0 bpw, tokens per second (llama-benchy, 2048-token prompt,
-128 generated, 3 runs), with the VRAM logged during the run:
-
-| context depth | 0 | 8k | 32k | 64k | 128k | 248k | VRAM |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| 1.4.4 + MTP (previous default) | 114.4 | 114.6 | 101.2 | 94.2 | 73.7 | 65.0 | 22704 MiB |
-| 1.6.0 + MTP (current default) | 121.8 | 115.9 | 112.5 | 122.6 | 102.9 | 79.3 | 22366 MiB |
-| dflash2 (1.6.0 + DFlash2) | 147.0 | 164.3 | 156.5 | 121.3 | 104.4 | 75.0 | 24850 MiB |
-
-### Limits
-
-- **One card, one OS.** Measured on a single RTX 5090 on Linux. Nothing was measured
-  on other 32 GB cards, on 16 or 24 GB cards, or on Windows. The Windows launcher
-  (`tools/win_start.py`) has the same logic but has **not been run**.
-- **The lead shrinks with depth.** Against 1.6.0 + MTP the gain is +42 % at 8k, about
-  level from 64k (121.3 against 122.6), and slightly behind at 248k (75.0 against
-  79.3). The large gains above are for answers of a few thousand tokens, not for a
-  full context window.
-- **Not for 16 or 24 GB cards.** It needs about 2.4 GiB more VRAM than the default (1.6.0 + MTP; 2.1 GiB more than the old 1.4.4 default; table above).
-  A test on a 16 GB RTX 5060 Ti used a different combination (the 2.5 bpw quant and
-  the unquantised bf16 DFlash2 drafter, 3.85 GB): the context fell to 44032 tokens,
-  the vision tower no longer fit, and the server returned a growing number of empty
-  replies. The 4.0 bpw drafter was not tried on 16 GB. 24 GB was not measured; the
-  5090 run used 24850 MiB.
-- **Text only.** The measurements above are text benchmarks. Images are enabled
-  (`VISION=auto`) as in the default setup.
-- **Only the measured row.** The kit's 4.0 bpw quant at 262144. Other quants (5.0
-  bpw included), other contexts and a different `CACHE_QUANT` were not measured and
-  are refused or overridden.
-- **Unified-memory boards** (GB10) report no VRAM total to `nvidia-smi` and are
-  refused.
-- The drafter's model card names a fork of ExLlamaV3 as its requirement. The numbers
-  here were measured on the upstream **v1.6.0** release wheel, which this option
-  installs.
-
-Credits: [turboderp](https://github.com/turboderp-org) for ExLlamaV3 and its DFlash2
-support, [z-lab](https://github.com/z-lab/dflash) for DFlash2, and
-[r0b0tlab](https://huggingface.co/r0b0tlab) for the EXL3 4.00 bpw quant of the
-drafter.
 
 ---
 
@@ -774,7 +632,7 @@ fine. The ones you are most likely to touch:
 | `HOST` | `0.0.0.0` | set to `127.0.0.1` to keep `/v1` off your network |
 | `UI` | `browser` | `browser`, `server`, or `no` |
 | `SIMPLEX_HARNESS_PORT` | `3080` | the chat UI's port. Do **not** set `DSH_PORT` in `.env` — current dsh treats that key in a file as fatal and the harness never binds |
-| `DRAFT` | `mtp` | `none` turns off speculative decoding. `dflash2` swaps the MTP head for a separate drafter on ExLlamaV3 1.6.0: 32 GB cards, 4.0 bpw only, measured on Linux only — see [DRAFT=dflash2](#optional-draftdflash2-32-gb-cards) |
+| `DRAFT` | `mtp` | `none` turns off speculative decoding. `mtp` uses the MTP head built into every Qwen4-35B-A3B checkpoint |
 | `PROGRESS_EVERY` | `1.0` | seconds between the live ` .. ` progress lines per phase; `0` = live lines off (the per-request ` == stats` line always prints) |
 | `SETUP` | `browser` | `console` for terminal questions on Windows |
 | `TRAY` | `auto` | Windows notification-area icon; `no` to skip |

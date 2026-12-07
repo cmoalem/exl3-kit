@@ -1,6 +1,6 @@
 @echo off
 setlocal EnableExtensions
-title Mia's one-click Qwen3.8-27B - setup
+title Mia's one-click Qwen4-35B-A3B - setup
 REM The kit lives one level up; everything below is relative to it.
 cd /d "%~dp0.."
 cls

@@ -32,8 +32,8 @@ ENV_FILE = ROOT / ".env"
 ENV_EXAMPLE = ROOT / ".env.example"
 
 ENGINE_PACKAGE = "exllamav3"
-ENGINE_VERSION = "1.6.0"
-EXTRA_PACKAGES: tuple[str, ...] = ("transformers",)   # 1.6.0 chat template needs it (tools/dflash2.py)
+ENGINE_VERSION = "1.7.0"
+EXTRA_PACKAGES: tuple[str, ...] = ("transformers",)   # chat template needs it (tools/dflash2.py)
 
 
 class SetupError(RuntimeError):
@@ -255,15 +255,17 @@ def probe(cfg: dict) -> dict:
     }
 
 
-def options_for(cfg: dict, vram_gib: float = 0.0, want_vision=None) -> dict:
+def options_for(cfg: dict, vram_gib: float = 0.0, want_vision=None,
+                variant: str | None = None) -> dict:
     """The quant menu the setup page renders. Same numbers as the console menu.
 
     want_vision mirrors the console's images question (True / False / None for
-    the automatic rule). Without it the browser flow silently planned every
-    option with the automatic rule while the console asked, so the two front
-    doors to the same install disagreed."""
+    the automatic rule). variant selects 'stock' (Qwen4-35B-A3B) or 'cyber'
+    (Cyber-Frost-35B)."""
     import downloader
     import profiles
+    chosen_variant = profiles.normalize_variant(
+        variant if variant is not None else profiles.variant_from_cfg(cfg))
     gpu = profiles.detect_gpu()
     total = vram_gib or gpu.total_gib
     if total <= 0:
@@ -272,16 +274,17 @@ def options_for(cfg: dict, vram_gib: float = 0.0, want_vision=None) -> dict:
         # not also hit a missing-property error
         return {"budget": 0.0, "options": [], "gpu": gpu.name, "vram_gib": 0.0,
                 "needs_vram": True, "vision": want_vision,
+                "variant": chosen_variant,
                 "hidden_by_vision": [], "vision_cost": ""}
-    budget, options = profiles.plan(total, want_vision)
+    budget, options = profiles.plan(total, want_vision, variant=chosen_variant)
     if want_vision and not options:
         # every quant was dropped by the images requirement, not by the card
-        options = profiles.plan(total, False)[1]
+        options = profiles.plan(total, False, variant=chosen_variant)[1]
         want_vision = False
     current = (cfg.get("PROFILE") or "").strip().lower()
     for o in options:
         o["id"] = o["quant"]
-        o["current"] = current == f"{o['quant']}bpw-{round(o['ctx'] / 1000)}k"
+        o["current"] = current == profiles.profile_id(o)
         # "downloaded" used to mean config.json is on disk, and config.json is
         # among the first small files a download fetches: a run that stopped in
         # the middle of the first shard was offered as already downloaded, and
@@ -299,18 +302,20 @@ def options_for(cfg: dict, vram_gib: float = 0.0, want_vision=None) -> dict:
     hidden = []
     if want_vision:
         shown = {o["quant"] for o in options}
-        hidden = [o["quant"] for o in profiles.plan(total, False)[1]
+        hidden = [o["quant"] for o in profiles.plan(total, False, variant=chosen_variant)[1]
                   if o["quant"] not in shown]
     return {"budget": round(budget, 1), "options": options, "gpu": gpu.name,
             "vram_gib": round(total, 1), "needs_vram": False,
-            "vision": want_vision, "hidden_by_vision": hidden,
-            "vision_cost": profiles.vision_cost_line(total)}
+            "vision": want_vision, "variant": chosen_variant,
+            "hidden_by_vision": hidden,
+            "vision_cost": profiles.vision_cost_line(total, variant=chosen_variant)}
 
 
-def apply_choice(cfg: dict, quant_id: str, vram_gib: float = 0.0, want_vision=None) -> dict:
+def apply_choice(cfg: dict, quant_id: str, vram_gib: float = 0.0, want_vision=None,
+                 variant: str | None = None) -> dict:
     """Write the chosen profile into .env and hand back the updated config."""
     import profiles
-    data = options_for(cfg, vram_gib, want_vision)
+    data = options_for(cfg, vram_gib, want_vision, variant=variant)
     chosen = next((o for o in data["options"] if o["id"] == quant_id), None)
     if chosen is None:
         raise SetupError(f"{quant_id} is not one of the profiles that fit this GPU.",

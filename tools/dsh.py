@@ -56,7 +56,7 @@ from pathlib import Path
 # The version the kit is known to work with. `latest` follows the newest
 # release instead, which is the right setting while dsh is in developer
 # preview and moving fast - and the wrong one when a run has to reproduce.
-DEFAULT_VERSION = "0.1.3-alpha.2"
+DEFAULT_VERSION = "0.2.2-rc.5"
 DEFAULT_PORT = 3080
 
 
@@ -241,7 +241,7 @@ def _vision(row: dict) -> bool:
     return "image" in [str(m).lower() for m in (arch.get("input_modalities") or [])]
 
 
-def _context(row: dict, fallback: int = 262144) -> int:
+def _context(row: dict, fallback: int = 1048576) -> int:
     for key in ("max_model_len", "context_length", "context_window"):
         try:
             n = int(row.get(key) or 0)
@@ -281,7 +281,7 @@ def settings_text(base_url: str, row: dict, max_tokens: int = 65536) -> str:
         "llm-pi-ai:",
         "  providers:",
         f"    {PROVIDER_ID}:",
-        "      displayName: Qwen3.8-27B (this PC)",
+        "      displayName: Qwen4-35B-A3B (this PC)",
         "      api: openai-completions",
         f"      baseURL: {base_url.rstrip('/')}",
         "      # The server ignores the key, but a route without a credential",

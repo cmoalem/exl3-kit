@@ -28,7 +28,7 @@ import sys
 from pathlib import Path
 
 DRAFT = "dflash2"
-ENGINE_VERSION = "1.6.7"   # local: we run 1.6.7 (upstream default is 1.6.0)
+ENGINE_VERSION = "1.7.0"
 VENV_NAME = ".venv"
 
 # Installed next to the kit's own server libraries. 1.4.4 got transformers
@@ -77,32 +77,14 @@ def extra_packages(draft: str | None = None) -> tuple[str, ...]:
 
 def gate_message(total_gib: float) -> str:
     """Why this card is refused, or "" when it is not."""
-    if total_gib <= 0:
-        return ("DRAFT=dflash2 needs a 32 GB class NVIDIA card and nvidia-smi did not report "
-                "one.\nSet DRAFT=mtp (the default) in .env to run without it.")
-    if total_gib < MIN_VRAM_GIB:
-        return (f"DRAFT=dflash2 needs a 32 GB class card (at least {MIN_VRAM_GIB:.0f} GiB); "
-                f"this one has {total_gib:.1f} GiB.\n"
-                "On a 32 GB RTX 5090 the server held 24850 MiB (4.0 bpw) with the "
-                "drafter,\nwhich does not fit a 24 GB card. "
-                "Set DRAFT=mtp (the default) in .env to run without it.")
-    return ""
+    return ("DRAFT=dflash2 is not available for Qwen4-35B-A3B.\n"
+            "Set DRAFT=mtp (the default, built into every checkpoint) or DRAFT=none in .env.")
 
 
 def pin(model_dir: str) -> tuple[dict[str, str] | None, str]:
-    """(settings, "") for a measured quant, else (None, why not).
-
-    The settings are the ones the speed numbers were measured with, for this run
-    only: the launchers apply them over .env without writing them back."""
-    import profiles
-    name = Path((model_dir or "").replace("\\", "/")).name.lower()
-    q = next((q for q in profiles.QUANTS if Path(q.model_dir).name.lower() == name), None)
-    if q is None or q.id not in MEASURED:
-        return None, (f"DRAFT=dflash2 was only measured with the kit's 4.0 bpw quant "
-                      f"(MODEL_DIR is {model_dir or 'not set'}).\n"
-                      "Pick that one in setup, or set DRAFT=mtp (the default) in .env.")
-    return {"CONTEXT_SIZE": str(MEASURED[q.id]), "GPU_MEM_GB": GRID_GB,
-            "CACHE_QUANT": CACHE_QUANT}, ""
+    """(settings, "") for a measured quant, else (None, why not)."""
+    return None, ("DRAFT=dflash2 is not available for Qwen4-35B-A3B.\n"
+                  "Set DRAFT=mtp (the default, built into every checkpoint) or DRAFT=none in .env.")
 
 
 def verify(dest: Path) -> str:

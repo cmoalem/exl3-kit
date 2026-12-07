@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""GPU-aware profile picker for the Qwen3.8-27B EXL3 kit.
+"""GPU-aware profile picker for the Qwen4-35B-A3B EXL3 kit.
 
 Called by windows\\start.bat (via win_start.py) and linux/start.sh before anything is
 downloaded. It reads the GPU's VRAM with nvidia-smi, works out which quant /
@@ -63,70 +63,68 @@ def on_disk(model_dir: str | Path) -> dict:
     return downloader.folder_state(p)
 
 # ---------------------------------------------------------------- quants -----
-# gpu_gib: weights resident on the GPU (embeddings stay in system RAM).
-# 2.0 SC measured (6.4); the others derived from turboderp's shard sizes minus the
-# bf16 embeddings and vision tower. kl = mean KL vs the bf16 model (turboderp's
-# chart; 2.0 SC is the self-calibrated variant and is probably a little better).
+# gpu_gib: weights resident on the GPU (embed_tokens and the Layer-1 Engram PLE
+# n-gram table stay in host RAM / memmap, streamed from disk by ExLlamaV3).
+# Values come directly from each Mia-AiLab/Qwen4-35B-A3B-EXL3-* model card;
+# vision tower (model.visual.*) is BF16 and already included in gpu_gib.
 from collections import namedtuple
 # measured:     gpu_gib / vision_gib came from a real load on real hardware
 #               (measured at load), not from shard sizes.
 #               A row with measured=False is shown in the menu marked as an estimate.
 # verified_ctx: the largest context that survived a real full-context prefill on the
-#               bench card, images off. It is a known-good floor, not a hard ceiling of
-#               the quant - a rerun on an idle GPU can raise it. None = never verified,
-#               so only the formula below decides.
-# verified_ctx_vision: the same measurement with the vision tower loaded, which is the
-#               smaller number (the tower costs ~0.8 GiB at peak). None = never measured
-#               separately, and then verified_ctx answers for both - the rows measured
-#               before the two were split were run with images on, so their
-#               single figure is already the conservative one.
-# verified_budget: the VRAM budget those ceilings were measured under. It is what turns
-#               a measurement into a plan: on a budget at least this large the context is
-#               a fact about the card rather than a cap borrowed from a bigger one, so
-#               max_ctx() offers it instead of the formula's more cautious answer.
-#               None = the number is only ever used to lower the formula.
-# verified_peak_gib: the highest VRAM the bench actually saw at those ceilings. It is
-#               what the row costs when the plan is the measurement, because the flat
-#               2.6 GiB overhead is a bound over every quant and at a measured ceiling
-#               it prices the row above the budget it was measured under.
-# never_exceeded: no run at any budget has ever prefilled more than verified_ctx for
-#               this quant, so it caps the plan on every card, not just at the budget
-#               it was measured under. True for 5.0 and 6.0: the 29.3 GiB bench found
-#               nothing above 183296 for 5.0 and nothing at all for 6.0 (contended,
-#               with ~40 other PIDs on the card), and the clean 22.1 GiB run reached
-#               204800 / 83712. Rows without it have been measured past their figure
-#               on a roomier card, so above their budget the formula plans.
+#               bench card, images off. None = never verified, so only the formula decides.
+# verified_ctx_vision: the same measurement with the vision tower loaded.
+# verified_budget: the VRAM budget those ceilings were measured under.
+# verified_peak_gib: the highest VRAM the bench actually saw at those ceilings.
+# never_exceeded: no run at any budget has ever prefilled more than verified_ctx.
 Quant = namedtuple(
     "Quant",
     "id bpw repo revision model_dir gpu_gib disk_gb vision_gib kl note measured "
     "verified_ctx verified_ctx_vision verified_budget verified_peak_gib never_exceeded",
     defaults=(False, None, None, None, None, False))
 QUANTS = [
-    # 6.0 / 5.0 / 4.0 measured at 22.1 GiB - a 24 GB card - on 2026-09-06. 6.0bpw had
-    # never been verified anywhere: the 29.3 GiB bench found no context that survived,
-    # and a clean run at a *tighter* budget prefilled 83712. 5.0bpw's old 183296 fell
-    # the same way - 22.1 GiB held 204800 - so both of those numbers were contention,
-    # not ceilings. What the two rows keep is never_exceeded: nothing has been past
-    # 204800 / 83712 at any budget, so they do not plan past it until a 29.3 GiB run
-    # says otherwise.
-    Quant("6.0", 6.0, "turboderp/Qwen3.8-27B-exl3", "6.00bpw", "models/Qwen3.8-27B-EXL3-6.0bpw", 18.935, 22.9, 0.874, 0.007, "near-lossless", True, 83712, 57088, 22.1, 22.084, True),
-    Quant("5.0", 5.0, "turboderp/Qwen3.8-27B-exl3", "5.00bpw", "models/Qwen3.8-27B-EXL3-5.0bpw", 16.123, 19.9, 0.877, 0.014, "excellent", True, 204800, 179712, 22.1, 22.037, True),
-    Quant("4.0", 4.0, "turboderp/Qwen3.8-27B-exl3", "4.00bpw", "models/Qwen3.8-27B-EXL3-4.0bpw", 13.283, 16.9, 0.873, 0.052, "very good", True, 262144, 262144, 22.1, 21.289),
-    # 3.5 / 3.0 reached the full 262144 on the 29.3 GiB bench (2026-09-03) - a cap at
-    # NATIVE_CTX, which is no cap at all - so the numbers worth carrying are the ones
-    # Measured under 14.7 GiB (2026-09-06). 3.5bpw is the sharpest case
-    # in the table: the formula prices it out of a 16 GB card entirely (it plans 0
-    # tokens) and the bench watched it prefill 77824 at a peak of 14.578.
-    Quant("3.5", 3.5, "turboderp/Qwen3.8-27B-exl3", "3.50bpw", "models/Qwen3.8-27B-EXL3-3.5bpw", 11.864, 15.3, 0.872, 0.08,  "very good", True, 77824, 41984, 14.7, 14.578),
-    Quant("3.0", 3.0, "turboderp/Qwen3.8-27B-exl3", "3.00bpw", "models/Qwen3.8-27B-EXL3-3.0bpw", 10.422, 13.8, 0.870, 0.112, "better", True, 148480, 117760, 14.7, 14.695),
-    # 2.5bpw: weights are the fitted intercept of allocated_gib over seven contexts
-    # (2026-09-06, measured) - 9.001, not the 8.3 the shard sizes suggested.
-    # The tower never shows up in allocated_gib (it loads lazily), but the images-on
-    # peak at 212224 sits 0.814 GiB above the text-only peak at the same context, so
-    # the 0.9 estimate stands and is on the safe side.
-    Quant("2.5", 2.5, "turboderp/Qwen3.8-27B-exl3", "2.50bpw", "models/Qwen3.8-27B-EXL3-2.5bpw",  9.001, 12.3, 0.9, 0.299, "good", True, 212224, 176128, 14.7, 14.688),
-    Quant("2.0", 2.0, "Mia-AiLab/Qwen3.8-27B-EXL3-2.0bpw", "", "models/Qwen3.8-27B-EXL3-2.0bpw",  7.082, 9.7, 0.173, 0.35,  "fair (16 GB baseline)", True, 262144),
+    Quant("4.0",  4.0,  "Mia-AiLab/Qwen4-35B-A3B-EXL3-24GB",   "", "models/Qwen4-35B-A3B-EXL3-24GB",   17.64, 61.9, 0.87, 0.016, "near-lossless", False),
+    Quant("3.5",  3.5,  "Mia-AiLab/Qwen4-35B-A3B-EXL3-3.5bpw", "", "models/Qwen4-35B-A3B-EXL3-3.5bpw", 15.77, 59.9, 0.87, 0.020, "excellent",     False),
+    Quant("3.0",  3.0,  "Mia-AiLab/Qwen4-35B-A3B-EXL3-3.0bpw", "", "models/Qwen4-35B-A3B-EXL3-3.0bpw", 13.84, 57.8, 0.87, 0.027, "very good",     False),
+    Quant("2.67", 2.67, "Mia-AiLab/Qwen4-35B-A3B-EXL3-16GB",   "", "models/Qwen4-35B-A3B-EXL3-16GB",   12.12, 56.0, 0.87, 0.039, "good (16GB)",   False),
+    Quant("2.5",  2.5,  "Mia-AiLab/Qwen4-35B-A3B-EXL3-2.5bpw", "", "models/Qwen4-35B-A3B-EXL3-2.5bpw", 11.50, 55.3, 0.87, 0.046, "good",          False),
+    Quant("2.0",  2.0,  "Mia-AiLab/Qwen4-35B-A3B-EXL3-2.0bpw", "", "models/Qwen4-35B-A3B-EXL3-2.0bpw",  9.59, 53.2, 0.87, 0.075, "fair",          False),
 ]
+CYBER_QUANTS = [
+    Quant("4.0",  4.0,  "Mia-AiLab/Cyber-Frost-35B-EXL3-24GB",   "", "models/Cyber-Frost-35B-EXL3-24GB",   17.64, 61.5, 0.87, 0.012, "near-lossless", False),
+    Quant("3.5",  3.5,  "Mia-AiLab/Cyber-Frost-35B-EXL3-3.5bpw", "", "models/Cyber-Frost-35B-EXL3-3.5bpw", 15.77, 59.4, 0.87, 0.016, "excellent",     False),
+    Quant("3.0",  3.0,  "Mia-AiLab/Cyber-Frost-35B-EXL3-3.0bpw", "", "models/Cyber-Frost-35B-EXL3-3.0bpw", 13.84, 57.4, 0.87, 0.021, "very good",     False),
+    Quant("2.67", 2.67, "Mia-AiLab/Cyber-Frost-35B-EXL3-16GB",   "", "models/Cyber-Frost-35B-EXL3-16GB",   12.12, 56.0, 0.87, 0.029, "good (16GB)",   False),
+    Quant("2.5",  2.5,  "Mia-AiLab/Cyber-Frost-35B-EXL3-2.5bpw", "", "models/Cyber-Frost-35B-EXL3-2.5bpw", 11.50, 55.3, 0.87, 0.034, "good",          False),
+    Quant("2.0",  2.0,  "Mia-AiLab/Cyber-Frost-35B-EXL3-2.0bpw", "", "models/Cyber-Frost-35B-EXL3-2.0bpw",  9.59, 53.2, 0.87, 0.055, "fair",          False),
+]
+VARIANTS = {
+    "stock": ("Stock (Qwen4-35B-A3B)", QUANTS),
+    "cyber": ("Cyber Abliterated (Cyber-Frost-35B)", CYBER_QUANTS),
+}
+ALL_QUANTS = QUANTS + CYBER_QUANTS
+
+
+def normalize_variant(variant: str | None) -> str:
+    v = (variant or "").strip().lower()
+    if v in ("cyber", "cyber-frost", "cyber_frost", "abliterated", "cyber-abliterated"):
+        return "cyber"
+    return "stock"
+
+
+def variant_from_cfg(cfg: dict | None) -> str:
+    cfg = cfg or {}
+    text = f"{cfg.get('HF_TARGET_REPO', '')} {cfg.get('MODEL_DIR', '')} {cfg.get('PROFILE', '')}".lower()
+    return "cyber" if "cyber" in text else "stock"
+
+
+def quants_for(variant: str | None = None) -> list[Quant]:
+    return VARIANTS[normalize_variant(variant)][1]
+
+
+def profile_id(o: dict) -> str:
+    prefix = "cyber-" if "cyber-frost" in (o.get("repo") or "").lower() else ""
+    return f"{prefix}{o['quant']}bpw-{round(o['ctx'] / 1000)}k"
 # ------------------------------------------------------------------ cards ----
 # Real cards, for the setup page's simulation mode: "what would this kit offer
 # on a 16 GB 5070 Ti?" without owning one. vram is the advertised size; cc is
@@ -161,29 +159,12 @@ CARDS = [
 # Which KV cache formats a card can use. The integer lanes are plain bit-packed
 # int32 plus Triton kernels - there is no compute-capability gate on them
 # anywhere in exllamav3/cache/, so they run on every card this kit supports.
-KV_KB = {"8": 34, "8,4": 26, "4": 18}       # KB per token, 16 attention layers, incl. scales
-NATIVE_CTX = 262144
-# Everything the process holds that is not weights, KV or the vision tower: the
-# CUDA context, kernels and workspace, the paged cache's page tables, CUDA graphs
-# and the prefill's own scratch. Measured against real peaks (
-# peak_process_gib during a full prefill):
-#
-#     bpw   context   predicted   actual peak   under by
-#     4.0    262144      20.64        21.29       0.65
-#     3.5    262144      19.22        19.95       0.73
-#     3.0    262144      17.77        18.09       0.32
-#     5.0    183296      22.04        22.51       0.47
-#     2.0    262144      13.74        13.75       0.01
-#
-# At 1.7 the planner under-predicted every row by more than MARGIN_GIB covers,
-# which is how a profile that "fits" runs out of VRAM. 2.6 bounds all of them.
-# The per-token term is the part that grows with context; these five points are
-# each a single context per quant, so they cannot separate it from quant-to-quant
-# variation - a sweep of one quant at several contexts,
-# which is what can. Until it has run, the flat term carries the whole cost.
-OVERHEAD_GIB = 2.6
+# Qwen4-35B-A3B has 10 full-attention layers (2 KV heads, head_dim 256) + QSA indexer.
+KV_KB = {"8": 13, "8,4": 10.5, "4": 8}     # KB per token, 10 attention layers, incl. scales
+NATIVE_CTX = 1048576
+OVERHEAD_GIB = 0.6
 OVERHEAD_KB_PER_TOKEN = 0.0
-MARGIN_GIB = 0.4          # never plan closer than this to the budget
+MARGIN_GIB = 0.2          # never plan closer than this to the budget
 MIN_CTX = 32768           # below this a profile is not worth offering
 # What counts as "enough context to stop trading quality for it" when picking the
 # default. 131072 tokens is roughly a 400-page document; past that almost nobody in
@@ -376,7 +357,8 @@ def recommend(options: list[dict]) -> dict | None:
     return None
 
 
-def plan(total_gib: float, want_vision: bool | None = None) -> tuple[float, list[dict]]:
+def plan(total_gib: float, want_vision: bool | None = None,
+         variant: str | None = None) -> tuple[float, list[dict]]:
     """Return (budget, options): one row per quant that fits with >= 32k context,
     highest quality first. KV cache is always the stock int4 (runs on every
     supported GPU, measured within 0.001 KL of fp16).
@@ -390,7 +372,7 @@ def plan(total_gib: float, want_vision: bool | None = None) -> tuple[float, list
                 images when they cost less than a quarter of the context."""
     budget = budget_gib(total_gib)
     options = []
-    for q in QUANTS:
+    for q in quants_for(variant):
         picked = plan_one(q, "4", budget, want_vision)
         if picked is None:
             continue
@@ -625,7 +607,7 @@ def write_env(path: Path, updates: dict[str, str]) -> None:
 def env_updates(o: dict, gpu_name: str) -> dict[str, str]:
     model_id = Path(o["model_dir"]).name.lower()
     return {
-        "PROFILE": f"{o['quant']}bpw-{round(o['ctx'] / 1000)}k",
+        "PROFILE": profile_id(o),
         "PROFILE_GPU": gpu_name.replace("=", " ").split("  [")[0] or "unknown",
         "MODEL_DIR": o["model_dir"],
         "HF_TARGET_REPO": o["repo"],
@@ -691,7 +673,7 @@ COLS = "{n:>3}  {qual:<14} {ctx:<12} {img:<7} {vram:>10}  {dl:>10}   {quant:<8}{
 
 
 def ctx_label(ctx: int) -> str:
-    return "262k (max)" if ctx >= NATIVE_CTX else f"{round(ctx / 1000)}k"
+    return "1M (max)" if ctx >= NATIVE_CTX else f"{round(ctx / 1000)}k"
 
 
 def row(n, qual, ctx, img, vram, dl, quant, tag="") -> str:
@@ -720,7 +702,7 @@ def show_menu(g: "GPU", budget: float, options: list[dict], current: dict | None
         ctx_cell = ctx_label(o["ctx"]) + ("" if o.get("verified_ctx") else "*")
         print("  " + row(i, QUALITY_WORD.get(o["note"], o["note"]), ctx_cell,
                          "yes" if o["vision"] else "no", vram_cell, f"{o['disk_gb']:.1f} GB",
-                         f"{o['bpw']:.1f} bpw", "  <- recommended" if o["recommended"] else ""))
+                         f"{o['quant']} bpw", "  <- recommended" if o["recommended"] else ""))
     if current:
         print("  " + row(0, "keep current", ctx_label(current["ctx"]), current["img"], "-", "installed",
                          current["quant"], "  (" + current["qual"] + ")" if current["qual"] != "-" else ""))
@@ -782,7 +764,7 @@ def installed(total_gib: float, cfg: dict | None = None) -> list[dict]:
     budget = budget_gib(total_gib) if total_gib > 0 else 0.0
     cur_dir = Path((cfg.get("MODEL_DIR") or "").replace("\\", "/")).name.lower()
     rows: list[dict] = []
-    for q in QUANTS:
+    for q in ALL_QUANTS:
         st = on_disk(q.model_dir)
         if st["state"] != "complete":
             continue
@@ -823,7 +805,7 @@ def unfinished() -> list[dict]:
     stopped. They are listed under the menu, not in it: they cannot be started,
     and saying so is better than leaving the user to wonder where 3.0bpw went."""
     out = []
-    for q in QUANTS:
+    for q in ALL_QUANTS:
         st = on_disk(q.model_dir)
         if st["state"] == "partial":
             out.append({"quant": q.id, "note": q.note, "model_dir": q.model_dir,
@@ -856,7 +838,7 @@ def show_installed(g: "GPU", rows: list[dict], pending: list[dict],
         print("  " + INST_COLS.format(
             n=i, qual=QUALITY_WORD.get(o["note"], o["note"]), ctx=ctx_cell,
             img="yes" if o["vision"] else "no", vram=vram_cell,
-            quant=f"{o['bpw']:.1f} bpw", tag=tag))
+            quant=f"{o['quant']} bpw", tag=tag))
     if keep:
         print("  " + INST_COLS.format(n=0, qual="keep current", ctx="from .env",
                                       img="-", vram="-", quant=Path(keep).name[:8],
@@ -944,18 +926,13 @@ def choose_installed(cfg: dict, auto: bool = False, timeout: float = 45.0,
               "s for setup, or q to quit")
 
 
-def vision_cost_line(total_gib: float) -> str:
-    """What the tower actually costs on this card, in tokens of context.
-
-    Quoting one figure was wrong: the tower is 0.87 GiB on the 3.0-6.0bpw quants
-    but only 0.17 GiB on the 2.0bpw build (its own is quantised to 3 bits), and
-    2.0bpw is exactly what a 16 GB card is steered to - so the old line overstated
-    the trade fivefold on the card class this kit exists for. Quote the range that
-    actually applies to the quants this card can hold."""
+def vision_cost_line(total_gib: float, variant: str | None = None) -> str:
+    """What the tower actually costs on this card, in tokens of context."""
     budget = budget_gib(total_gib)
-    fits = [q for q in QUANTS if max_ctx(q, "4", True, budget) >= MIN_CTX]
+    quants = quants_for(variant)
+    fits = [q for q in quants if max_ctx(q, "4", True, budget) >= MIN_CTX]
     if not fits:
-        fits = list(QUANTS)
+        fits = list(quants)
     per_token_gib = (KV_KB["4"] * MTP_FACTOR + OVERHEAD_KB_PER_TOKEN) * 1024 / 1024 ** 3
     costs = sorted({q.vision_gib for q in fits})
     lo, hi = costs[0], costs[-1]
@@ -995,7 +972,30 @@ def ask_start(cfg: dict, auto: bool = False) -> str | None:
     return "no" if ans.startswith("n") else "browser"
 
 
-def ask_vision(auto: bool = False, total_gib: float = 0.0) -> bool | None:
+def ask_variant(auto: bool = False, default: str = "stock") -> str:
+    """Ask whether to install Stock (Qwen4-35B-A3B) or Cyber Abliterated (Cyber-Frost-35B)."""
+    default = normalize_variant(default)
+    if auto:
+        return default
+    print()
+    print("  Model variant:")
+    print("    1  Stock              (Qwen4-35B-A3B)")
+    print("    2  Cyber Abliterated  (Cyber-Frost-35B)")
+    d_num = "2" if default == "cyber" else "1"
+    d_label = "Cyber Abliterated" if default == "cyber" else "Stock"
+    ans = timed_input(f"  ? Choose 1-2  [Enter = {d_num} ({d_label}), auto in 60s]: ", 60)
+    if ans is None or not ans.strip():
+        return default
+    a = ans.strip().lower()
+    if a in ("2", "c", "cyber", "abliterated"):
+        return "cyber"
+    if a in ("1", "s", "stock"):
+        return "stock"
+    return default
+
+
+def ask_vision(auto: bool = False, total_gib: float = 0.0,
+               variant: str | None = None) -> bool | None:
     """Ask whether this install needs image input, before the menu is built.
 
     The vision tower sits on the card whether or not a picture is ever pasted,
@@ -1011,7 +1011,7 @@ def ask_vision(auto: bool = False, total_gib: float = 0.0) -> bool | None:
         return None
     print()
     print("  Images: this model can read pictures you paste into the chat.")
-    print(f"  It costs {vision_cost_line(total_gib)}.")
+    print(f"  It costs {vision_cost_line(total_gib, variant)}.")
     print("  Text-only frees that up.")
     ans = timed_input("  ? Do you want image input?  [Enter = yes, n = no, auto in 60s]: ", 60)
     if ans is None:
@@ -1037,7 +1037,7 @@ def ask_vram() -> float:
 # ----------------------------------------------------------------- main ------
 
 def run(force: bool = False, auto: bool = False, vram: float | None = None, list_only: bool = False,
-        cc_override: float | None = None) -> int:
+        cc_override: float | None = None, variant: str | None = None) -> int:
     cfg = read_env(ENV_FILE)
     if not force and not list_only and cfg.get("PROFILE") and cfg["PROFILE"].lower() != "ask":
         return 0   # already chosen
@@ -1061,12 +1061,17 @@ def run(force: bool = False, auto: bool = False, vram: float | None = None, list
     if status == "unsupported":
         print("  Stopping: this GPU cannot run the kit.")
         return 3
-    # Ask about images first: it changes which quants fit and how much context each
-    # one gets, so the menu below is built for the answer rather than guessing per row.
-    want_vision = None if (auto or list_only) else ask_vision(auto, total)
-    budget, options = plan(total, want_vision)
+    # Ask which model variant (Stock vs Cyber Abliterated) and whether images are needed.
+    if variant is not None:
+        chosen_variant = normalize_variant(variant)
+    elif list_only or auto:
+        chosen_variant = variant_from_cfg(cfg) if variant is None else "stock"
+    else:
+        chosen_variant = ask_variant(auto, default=variant_from_cfg(cfg))
+    want_vision = None if (auto or list_only) else ask_vision(auto, total, chosen_variant)
+    budget, options = plan(total, want_vision, variant=chosen_variant)
     if want_vision:
-        text_only = plan(total, False)[1]
+        text_only = plan(total, False, variant=chosen_variant)[1]
         shown = {o["quant"] for o in options}
         hidden = [o for o in text_only if o["quant"] not in shown]
         if hidden and options:
@@ -1092,9 +1097,14 @@ def run(force: bool = False, auto: bool = False, vram: float | None = None, list
     cur_dir = cfg.get("MODEL_DIR", "")
     current = None
     if cur_dir and on_disk(cur_dir)["state"] == "complete":
-        m = re.search(r"(\d\.\d)bpw", Path(cur_dir).name)
-        qid = m.group(1) if m else ""
-        qrow = next((q for q in QUANTS if q.id == qid), None)
+        cur_name = Path(cur_dir).name.lower()
+        qrow = next((q for q in ALL_QUANTS if Path(q.model_dir).name.lower() == cur_name), None)
+        if qrow:
+            qid = qrow.id
+        else:
+            m = re.search(r"(\d+\.\d+)bpw", Path(cur_dir).name)
+            qid = m.group(1) if m else ""
+            qrow = next((q for q in ALL_QUANTS if q.id == qid), None)
         try:
             cur_ctx = int(cfg.get("CONTEXT_SIZE", "0"))
         except ValueError:
@@ -1106,7 +1116,7 @@ def run(force: bool = False, auto: bool = False, vram: float | None = None, list
     if list_only:
         return 0
     if not options:
-        print(f"  ! No profile fits in {total:.0f} GB of VRAM (the 27B needs about "
+        print(f"  ! No profile fits in {total:.0f} GB of VRAM (the 35B-A3B needs about "
               f"{min(q.gpu_gib for q in QUANTS) + OVERHEAD_GIB + MARGIN_GIB:.0f} GB "
               "before any context). Keeping the .env as is.")
         return 1
@@ -1137,7 +1147,7 @@ def run(force: bool = False, auto: bool = False, vram: float | None = None, list
         print("  ! Cannot write .env: it is locked or read-only (an editor or sync tool has it open,")
         print("    or the file's read-only attribute is set). Close it / clear the attribute and run again.")
         return 4
-    print(f"  OK  profile {upd['PROFILE']} written to .env  ({o['bpw']:.1f} bpw, {o['ctx']} tokens, KV {o['cache']})")
+    print(f"  OK  profile {upd['PROFILE']} written to .env  ({o['quant']} bpw, {o['ctx']} tokens, KV {o['cache']})")
     st = on_disk(o["model_dir"])
     if st["state"] == "missing":
         print(f"      first start downloads {o['disk_gb']:.1f} GB into {o['model_dir']}")
@@ -1174,7 +1184,7 @@ def pick(auto: bool = False) -> int:
         print("  ! Cannot write .env: another program has it open.")
         return 4
     print(f"  OK  starting {Path(choice['model_dir']).name}  "
-          f"({choice['bpw']:.1f} bpw, {choice['ctx']} tokens, "
+          f"({choice['quant']} bpw, {choice['ctx']} tokens, "
           f"images {'on' if choice['vision'] else 'off'})")
     return 0
 
@@ -1188,11 +1198,14 @@ def main(argv: list[str]) -> int:
     ap.add_argument("--cc", type=float, help="override detected compute capability (e.g. 7.5)")
     ap.add_argument("--pick", action="store_true",
                     help="ask which downloaded model to start and write it to .env")
+    ap.add_argument("--variant", choices=["stock", "cyber"],
+                    help="model variant: stock (Qwen4-35B-A3B) or cyber (Cyber-Frost-35B)")
     a = ap.parse_args(argv[1:])
     try:
         if a.pick:
             return pick(auto=a.auto)
-        return run(force=a.force, auto=a.auto, vram=a.vram, list_only=a.list, cc_override=a.cc)
+        return run(force=a.force, auto=a.auto, vram=a.vram, list_only=a.list,
+                   cc_override=a.cc, variant=a.variant)
     except KeyboardInterrupt:
         print("\n  interrupted")
         return 130

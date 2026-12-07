@@ -1,0 +1,27 @@
+[Unit]
+Description=EXL3 OpenAI-compatible server (Qwen3.8-27B, MiaAI kit)
+Documentation=https://github.com/MiaAI-Lab/Qwen3.8-27B-16gb-NVIDIA-GPUs-one-click-install
+After=network-online.target
+Wants=network-online.target
+# A failed model load must never hot-loop the GPU (18.9 GB VRAM per attempt).
+StartLimitIntervalSec=600
+StartLimitBurst=3
+
+[Service]
+Type=exec
+WorkingDirectory=/home/chafik_moalem/exl3-kit
+# /usr/lib/wsl/lib first so the kit's nvidia-smi probe works inside the unit
+Environment=PATH=/usr/lib/wsl/lib:/home/chafik_moalem/exl3-kit/.venv/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart=/bin/bash /home/chafik_moalem/exl3-kit/linux/start.sh
+# stdin closed -> the model picker falls back to the PROFILE pinned in .env
+StandardInput=null
+Restart=on-failure
+RestartSec=120
+# model unload + VRAM release can take a few seconds
+TimeoutStopSec=60
+# 1.6.x allocates many DXG objects (one fd each in WSL); 1024 soft limit
+# starves the GPU driver during warmup (dmesg: get_unused_fd_flags -EMFILE).
+LimitNOFILE=1048576
+
+[Install]
+WantedBy=default.target

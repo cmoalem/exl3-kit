@@ -195,6 +195,14 @@ class Setup:
     # --------------------------------------------------------------- flow --
     _KEEP = object()          # "leave the images answer as it is"
 
+    def set_variant(self, variant: str) -> None:
+        """Re-plan the menu for Stock vs Cyber Abliterated without re-probing."""
+        import profiles
+        self.variant = profiles.normalize_variant(variant)
+        self.menu = core.options_for(
+            self.cfg, 0.0, getattr(self, "want_vision", None), variant=self.variant)
+        self._emit("variant", variant=self.variant, state=self.state())
+
     def set_vision(self, want_vision) -> None:
         """Re-plan the menu for a new images answer, and nothing else.
 
@@ -205,14 +213,17 @@ class Setup:
         able to *clear* a previous yes/no, which is why this is not just
         refresh(None): there, None means "keep whatever was chosen"."""
         self.want_vision = want_vision
-        self.menu = core.options_for(self.cfg, 0.0, want_vision)
+        self.menu = core.options_for(
+            self.cfg, 0.0, want_vision, variant=getattr(self, "variant", None))
         self._emit("vision", vision=want_vision, state=self.state())
 
     def refresh(self, want_vision=_KEEP) -> None:
         self.probe_data = core.probe(self.cfg)
         if want_vision is not Setup._KEEP:
             self.want_vision = want_vision
-        self.menu = core.options_for(self.cfg, 0.0, getattr(self, "want_vision", None))
+        self.menu = core.options_for(
+            self.cfg, 0.0, getattr(self, "want_vision", None),
+            variant=getattr(self, "variant", None))
         needed, reasons = core.needs_setup(self.cfg)
         self.probe_data["reasons"] = reasons
         if not needed and not self.force:
@@ -222,8 +233,9 @@ class Setup:
 
     def choose(self, quant_id: str, vram_gib: float = 0.0) -> None:
         want = getattr(self, "want_vision", None)
-        self.cfg = core.apply_choice(self.cfg, quant_id, vram_gib, want)
-        self.menu = core.options_for(self.cfg, vram_gib, want)
+        variant = getattr(self, "variant", None)
+        self.cfg = core.apply_choice(self.cfg, quant_id, vram_gib, want, variant=variant)
+        self.menu = core.options_for(self.cfg, vram_gib, want, variant=variant)
         self.probe_data = core.probe(self.cfg)
         self._emit("chose", profile=self.cfg.get("PROFILE"), state=self.state())
 
@@ -484,6 +496,9 @@ def make_handler(setup: Setup):
                     # Same shape as /setup/vision: a setting written the moment
                     # it is chosen, with no install work behind it.
                     setup.set_ui(str(body.get("ui") or ""))
+                    return self._json(setup.state())
+                if path == "/setup/variant":
+                    setup.set_variant(str(body.get("variant") or "stock"))
                     return self._json(setup.state())
                 if path == "/setup/vision":
                     # Its own endpoint, not a flavour of refresh: this is only

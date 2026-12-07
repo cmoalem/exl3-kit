@@ -155,6 +155,40 @@ function renderStartChoice(state) {
   });
 }
 
+async function setVariant(variant) {
+  const btns = document.querySelectorAll("[data-variant]");
+  btns.forEach((b) => { b.disabled = true; });
+  try {
+    apply(await post("/setup/variant", { variant }));
+  } catch (e) {
+    toast(e.message);
+    btns.forEach((b) => { b.disabled = false; });
+  }
+}
+
+function renderVariantChoice(menu) {
+  let box = $("#variant-choice");
+  if (!box) {
+    box = document.createElement("div");
+    box.id = "variant-choice";
+    box.className = "note";
+    $("#opts").parentNode.insertBefore(box, $("#opts"));
+  }
+  const cur = (menu.variant || "stock") === "cyber" ? "cyber" : "stock";
+  box.innerHTML = `
+    <b>Model variant</b> - Stock base model or Cyber Abliterated fine-tune.
+    <span class="s-seg">
+      <button type="button" class="btn${cur === "stock" ? " primary" : ""}" data-variant="stock">Stock (Qwen4-35B-A3B)</button>
+      <button type="button" class="btn${cur === "cyber" ? " primary" : ""}" data-variant="cyber">Cyber Abliterated (Cyber-Frost-35B)</button>
+    </span>`;
+  box.querySelectorAll("[data-variant]").forEach((b) => {
+    b.onclick = () => {
+      ui.chosen = null;                 // the menu changes, so re-pick from it
+      setVariant(b.dataset.variant);
+    };
+  });
+}
+
 async function setVision(want) {
   // Its own endpoint: /setup/refresh re-probes the machine (nvidia-smi, wheel
   // tags, disk) which took seconds per click, and there null had to mean "keep
@@ -226,6 +260,7 @@ function renderOptions(menu) {
   // The images question the console asks, asked here too - it changes which
   // quants fit and how much context each one gets, so it belongs before the
   // menu rather than being decided for the user.
+  renderVariantChoice(menu);
   renderVisionChoice(menu);
   renderStartChoice(ui.state || {});
 
