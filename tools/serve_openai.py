@@ -556,7 +556,7 @@ def split_reasoning(text, started_in_think = True):
     close = text.find("</think>")
     if close >= 0:
         reasoning = text[:close]
-        content = text[close + len("</think>")]
+        content = text[close + len("</think>"):]
         return reasoning.lstrip().removeprefix("<think>").strip(), content.strip("\n")
     body = text.lstrip()
     if body.startswith("<think>"):
