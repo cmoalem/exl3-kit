@@ -206,13 +206,13 @@ _load_env() {
 _load_env
 
 # --- which engine, which venv ---------------------------------------------
-# Every DRAFT value runs on ExLlamaV3 1.7.0 in the one .venv, so switching DRAFT
+# Every DRAFT value runs on ExLlamaV3 1.7.2 in the one .venv, so switching DRAFT
 # back and forth never reinstalls anything. transformers is installed with it:
 # the chat template imports it and the engine no longer pulls it in.
 # DRAFT=dflash2 (tools/dflash2.py) is not supported for Qwen4-35B-A3B and is
 # refused here, before a download exists.
 VENV=".venv"
-ENGINE_VERSION="1.7.0"
+ENGINE_VERSION="1.7.2"
 _wheel_engine=(--engine-version "$ENGINE_VERSION")
 _extra_pkgs=(transformers)   # tools/dflash2.py EXTRA_PACKAGES
 _extra_probe=", transformers"
@@ -332,7 +332,7 @@ if [ ! -x "$VENV/bin/python" ] \
         _engine_src="."
         _engine_note="local engine repo — compiling CUDA kernels"
     else
-        # Pinned to the v1.7.0 tag, so the install is exactly the release the
+        # Pinned to the v1.7.2 tag, so the install is exactly the release the
         # kit is validated against (the quant needs v1.4.4+ for its quantized
         # vision tower).
         _engine_src="${EXL3_REPO:-git+https://github.com/turboderp-org/exllamav3.git@v$ENGINE_VERSION}"
@@ -388,7 +388,8 @@ export PATH="$(pwd)/$VENV/bin:$PATH"
 # --- engine version guard ---------------------------------------------------
 # The exact version is mandatory: this quant ships a quantized vision tower
 # (vision_bits 3), which builds older than v1.4.4 decode incorrectly, and stock
-# v1.7.0 is what this kit is validated against.
+# v1.7.2 is what this kit is validated against (local 2026-12-11: 1.7.0 kept in
+# wheels/ as the rollback, and tools/wheels.py still resolves it by version).
 if ! "$PYTHON" -c "import sys; from exllamav3.version import __version__ as v; sys.exit(0 if v == \"$ENGINE_VERSION\" else (print(\" !! unexpected exllamav3 version:\", v) or 1))" 2>/dev/null; then
     _gotver="$("$PYTHON" -c 'from exllamav3.version import __version__; print(__version__)' 2>/dev/null || echo unknown)"
     echo "ERROR: this kit requires ExLlamaV3 v$ENGINE_VERSION, but the venv has '$_gotver'." >&2

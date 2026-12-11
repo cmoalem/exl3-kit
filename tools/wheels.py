@@ -154,7 +154,8 @@ def cuda_tag(driver_index_url: str = "") -> str:
 
 # --------------------------------------------------- the engine's release -----
 
-# What turboderp-org/exllamav3 v1.7.0 actually published. Written down rather
+# What turboderp-org/exllamav3 v1.7.0 published - and v1.7.2 publishes the same
+# matrix. Written down rather
 # than discovered, because setup has to be able to say what it will do before
 # it has a network - and because the answer has to be exact.
 #
@@ -166,13 +167,14 @@ def cuda_tag(driver_index_url: str = "") -> str:
 # later as an undefined-symbol ImportError that reads like a corrupt install.
 # So the wheel is resolved here and pip is given one URL it cannot argue with.
 ENGINE_PACKAGE = "exllamav3"
-ENGINE_VERSION = "1.7.0"
+ENGINE_VERSION = "1.7.2"
 ENGINE_RELEASE = ("https://github.com/turboderp-org/exllamav3/releases/download/"
                   f"v{ENGINE_VERSION}/")
 
 # cuda line -> torch version -> the cp tags built for it (same on both platforms).
-# Taken from the v1.7.0 release's asset list. The ROCm wheels in that release are
-# not listed; the kit is NVIDIA only.
+# Taken from the v1.7.0 and v1.7.2 release asset lists - compared per (cuda, torch,
+# cp, platform) and identical, which is why one table serves both. The ROCm wheels
+# both releases also publish are not listed; the kit is NVIDIA only.
 ENGINE_WHEELS: dict[str, dict[str, tuple[str, ...]]] = {
     "cu128": {
         "2.8.0":  ("cp310", "cp311", "cp312", "cp313"),
@@ -210,7 +212,12 @@ ENGINE_WHEELS_LEGACY: dict[str, dict[str, tuple[str, ...]]] = {
 # identical to 1.7.0 (2.11/2.12/2.13 x cp310-314), so the table is shared.
 ENGINE_VERSION_PREV = "1.6.7"
 ENGINE_WHEELS_PREV = ENGINE_WHEELS
-ENGINE_TABLES = {ENGINE_VERSION: ENGINE_WHEELS, ENGINE_VERSION_PREV: ENGINE_WHEELS_PREV,
+# Local (2026-12-11): the engine moved to 1.7.2 (Qwen4 MoE decode +21% at long
+# context, dense arms parity, fleet measured). v1.7.0 stays resolvable so the
+# rollback wheel - kept in wheels/ - can be reinstalled offline.
+ENGINE_VERSION_ROLLBACK = "1.7.0"
+ENGINE_TABLES = {ENGINE_VERSION: ENGINE_WHEELS, ENGINE_VERSION_ROLLBACK: ENGINE_WHEELS,
+                 ENGINE_VERSION_PREV: ENGINE_WHEELS_PREV,
                  ENGINE_VERSION_LEGACY: ENGINE_WHEELS_LEGACY}
 
 
