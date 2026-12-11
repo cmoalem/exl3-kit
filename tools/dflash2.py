@@ -36,7 +36,7 @@ VENV_NAME = ".venv"
 # itself and no longer pulls it in, but its chat template
 # (Tokenizer.hf_chat_template) still imports it - without it every chat request
 # returns HTTP 500. Needed for every DRAFT value, not only dflash2.
-EXTRA_PACKAGES = ("transformers",)
+EXTRA_PACKAGES = ("transformers", "tiktoken", "xgrammar")
 
 # The drafter: an EXL3 4.00 bpw quant of z-lab's DFlash2 (r0b0tlab's upload).
 # Pinned to a commit rather than a branch, and to the checksum of its one weight

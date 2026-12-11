@@ -478,6 +478,32 @@ def _patch_exl3_gated_residual():
     return True
 
 
+def _ensure_hf_tokenizer(tokenizer, model_dir):
+    """Pre-load tokenizer.hf_tokenizer with trust_remote_code=True when needed.
+
+    Local (2026-12-11, folded from MiaAI kit v1.5): ExLlamaV3 calls
+    AutoTokenizer.from_pretrained(self.config.directory) without
+    trust_remote_code=True, which refuses custom tokenizers such as
+    Qwen4Tokenizer (tokenization_qwen4.py + encoding_qwen4.py) shipped in the
+    EXL3 v2 checkpoints. Pre-loading the object here makes every later render
+    use it. A checkpoint without those files is untouched.
+    """
+    if tokenizer is None or getattr(tokenizer, "hf_tokenizer", None) is not None:
+        return
+    if not model_dir:
+        return
+    from transformers import AutoTokenizer
+    use_remote = os.path.isfile(os.path.join(model_dir, "tokenization_qwen4.py"))
+    try:
+        tokenizer.hf_tokenizer = AutoTokenizer.from_pretrained(
+            model_dir, **({"trust_remote_code": True} if use_remote else {}))
+    except Exception:                                    # noqa: BLE001
+        if use_remote:
+            raise
+        tokenizer.hf_tokenizer = AutoTokenizer.from_pretrained(
+            model_dir, trust_remote_code = True)
+
+
 def build_model(argv, use_draft = True):
     from argparse import ArgumentParser
 
@@ -521,6 +547,7 @@ def build_model(argv, use_draft = True):
     else:
         model, config, cache, tokenizer = model_init.init(args, progress = True)
         generator = Generator(model, cache, tokenizer)
+    _ensure_hf_tokenizer(tokenizer, getattr(config, "directory", None))
     return generator, tokenizer, config
 
 
@@ -849,6 +876,22 @@ def template_effort(tokenizer, effort):
     return {"reasoning_effort": want} if want in levels else {}
 
 
+def thinking_kwargs(tokenizer, enable_thinking, reasoning_effort):
+    """Build (enable_thinking, reasoning_effort) kwargs for both template kinds.
+
+    Local (2026-12-11, folded from MiaAI kit v1.5): Qwen4ChatEncoder
+    (encoding_qwen4.py, EXL3 v2) rejects (enable_thinking=False,
+    reasoning_effort='high') and (enable_thinking=True, reasoning_effort='off')
+    as conflicting. A Jinja template ignores what it does not know, so the
+    deny-list only has to be avoided where it exists: when thinking is off,
+    send no effort at all.
+    """
+    effort_norm = str(reasoning_effort).strip().lower() if reasoning_effort is not None else ""
+    if enable_thinking is False or effort_norm in ("off", "none"):
+        return {"enable_thinking": False}
+    return {"enable_thinking": enable_thinking, **template_effort(tokenizer, reasoning_effort)}
+
+
 def generate_full(generator, tokenizer, messages, max_tokens, temperature,
                   top_p, top_k, seed, tools, tool_choice = None, stop = None,
                   on_text = None, enable_thinking = True, should_stop = None,
@@ -886,8 +929,8 @@ def generate_full(generator, tokenizer, messages, max_tokens, temperature,
                           for img in images]
         rendered = tokenizer.hf_render_chat_template(
             messages, add_generation_prompt = True,
-            enable_thinking = enable_thinking, tools = tools,
-            **template_effort(tokenizer, reasoning_effort))
+            tools = tools,
+            **thinking_kwargs(tokenizer, enable_thinking, reasoning_effort))
         n = rendered.count(IMAGE_TRIPLE)
         if n != len(embeddings):
             raise ValueError(f"chat template rendered {n} image slot(s) for "
@@ -899,8 +942,8 @@ def generate_full(generator, tokenizer, messages, max_tokens, temperature,
     else:
         input_ids = tokenizer.hf_chat_template(
             messages, add_generation_prompt = True,
-            enable_thinking = enable_thinking, tools = tools,
-            **template_effort(tokenizer, reasoning_effort))
+            tools = tools,
+            **thinking_kwargs(tokenizer, enable_thinking, reasoning_effort))
     prompt_toks = int(input_ids.shape[-1])
     # The engine prices a job as prompt + max_new_tokens against the whole KV
     # cache; ask for less than what is left rather than be refused
@@ -1017,7 +1060,8 @@ def generate_full(generator, tokenizer, messages, max_tokens, temperature,
                   "stop_condition": "stop", "banned": "content_filter",
                   "cancelled": "stop"}.get(reason, "stop")
     reasoning, content = split_reasoning(content, enable_thinking)
-    return text, calls, finish, prompt_toks, out_toks, reasoning, content
+    cached = int((attempt.get("eos") or {}).get("cached_tokens") or 0)
+    return text, calls, finish, prompt_toks, out_toks, reasoning, content, cached
 
 
 async def models(request):
@@ -1150,7 +1194,7 @@ async def chat_completions(request):
         # generate_full can name the request; the response reuses it.
         cid = f"chatcmpl-{uuid.uuid4().hex[:12]}"
         try:
-            text, calls, finish, ptoks, otoks, reasoning, content = await asyncio.to_thread(
+            text, calls, finish, ptoks, otoks, reasoning, content, cached = await asyncio.to_thread(
                 generate_full, generator, tokenizer, req["messages"],
                 req["max_tokens"], req["temperature"], req["top_p"], req["top_k"],
                 req["seed"], req["tools"], req["tool_choice"], req["stop"],
@@ -1176,7 +1220,8 @@ async def chat_completions(request):
             "model": req["model_id"],
             "choices": [{"index": 0, "message": msg, "finish_reason": finish}],
             "usage": {"prompt_tokens": ptoks, "completion_tokens": otoks,
-                      "total_tokens": ptoks + otoks},
+                      "total_tokens": ptoks + otoks,
+                      "prompt_tokens_details": {"cached_tokens": cached}},
         })
 
     # ---- streaming (SSE) ----
@@ -1205,7 +1250,7 @@ async def chat_completions(request):
 
         def worker():
             try:
-                text, calls, finish, ptoks, otoks, reasoning, content = generate_full(
+                text, calls, finish, ptoks, otoks, reasoning, content, cached = generate_full(
                     generator, tokenizer, req["messages"], req["max_tokens"],
                     req["temperature"], req["top_p"], req["top_k"],
                     req["seed"], req["tools"], req["tool_choice"], req["stop"],
@@ -1217,7 +1262,7 @@ async def chat_completions(request):
                     rid = cid, streaming = True)
                 loop.call_soon_threadsafe(
                     queue.put_nowait,
-                    ("done", (calls, finish, reasoning, content, ptoks, otoks)))
+                    ("done", (calls, finish, reasoning, content, ptoks, otoks, cached)))
             except Exception as e:
                 loop.call_soon_threadsafe(queue.put_nowait, ("error", str(e)))
         loop.run_in_executor(None, worker)
@@ -1319,7 +1364,7 @@ async def chat_completions(request):
                     pending += payload
                     await flush_pending()
                 elif kind == "done":
-                    calls, finish, reasoning, content, ptoks, otoks = payload
+                    calls, finish, reasoning, content, ptoks, otoks, cached = payload
                     await flush_pending(final = True)
                     note = degraded_content(reasoning, content, finish)
                     if note and not content:
@@ -1341,7 +1386,8 @@ async def chat_completions(request):
                                 "choices": [],
                                 "usage": {"prompt_tokens": ptoks,
                                           "completion_tokens": otoks,
-                                          "total_tokens": ptoks + otoks}}
+                                          "total_tokens": ptoks + otoks,
+                                          "prompt_tokens_details": {"cached_tokens": cached}}}
                         await resp.write(f"data: {json.dumps(tail)}\n\n".encode())
                     await resp.write(b"data: [DONE]\n\n")
                     break

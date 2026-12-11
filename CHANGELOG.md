@@ -4,6 +4,25 @@ Notable changes to this kit. Newest first.
 
 ## Unreleased
 
+### Changed
+- **Engine pinned to ExLlamaV3 `v1.7.2`** for every `DRAFT` value. Measured on the 3090 @320 W
+  (262144/int4/MTP): Qwen4 MoE decode `107 -> 130 tok/s` at 115k, cold long prefill `4,470 -> 3,638`,
+  dense 27B parity on every point. `tools/wheels.py` keeps `v1.7.0` resolvable and its wheel is
+  kept in `wheels/` for rollback.
+- Quant picker tables now list the **EXL3 v2** 24/16/12 GB releases (quantized Engram table:
+  29.2 GiB total instead of ~62, and measurably faster — 4,006 / 149.8 tok/s prefill/decode at
+  115k versus 3,638 / 130.1 for the v1 4.0 bpw build).
+- Local: `tools/serve_openai.py` carries this kit's server patches as a committed diff rather than
+  loose working-tree edits (adaptive draft window, thinking-aware reasoning split, rep-pen
+  passthrough, `LOOP_STOP`, `cached_tokens` reporting).
+
+### Added
+- `_ensure_hf_tokenizer()` + `thinking_kwargs()` in `tools/serve_openai.py`: the v2 checkpoints ship
+  `tokenization_qwen4.py` / `encoding_qwen4.py`, which the engine's
+  `AutoTokenizer.from_pretrained(dir)` refuses without `trust_remote_code`, and `Qwen4ChatEncoder`
+  rejects conflicting `(enable_thinking, reasoning_effort)` pairs.
+- `tiktoken` and `xgrammar` in `EXTRA_PACKAGES` / `_extra_pkgs` for `Qwen4Tokenizer`.
+
 ### Fixed
 - Console setup (`SETUP=console`) installs the prebuilt engine wheel before
   compiling, like the browser setup; fixes a failed compile on machines whose only

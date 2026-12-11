@@ -214,8 +214,8 @@ _load_env
 VENV=".venv"
 ENGINE_VERSION="1.7.2"
 _wheel_engine=(--engine-version "$ENGINE_VERSION")
-_extra_pkgs=(transformers)   # tools/dflash2.py EXTRA_PACKAGES
-_extra_probe=", transformers"
+_extra_pkgs=(transformers tiktoken xgrammar)   # tools/dflash2.py EXTRA_PACKAGES
+_extra_probe=", transformers, tiktoken, xgrammar"
 _dflash2=0
 if [ "$(echo "${DRAFT:-}" | tr '[:upper:]' '[:lower:]')" = "dflash2" ]; then
     if [ -z "$_pyprof" ]; then
