@@ -212,7 +212,7 @@ _load_env
 # DRAFT=dflash2 (tools/dflash2.py) is not supported for Qwen4-35B-A3B and is
 # refused here, before a download exists.
 VENV=".venv"
-ENGINE_VERSION="1.7.2"
+ENGINE_VERSION="1.7.4"
 _wheel_engine=(--engine-version "$ENGINE_VERSION")
 _extra_pkgs=(transformers tiktoken xgrammar)   # tools/dflash2.py EXTRA_PACKAGES
 _extra_probe=", transformers, tiktoken, xgrammar"

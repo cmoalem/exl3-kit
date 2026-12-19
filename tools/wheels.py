@@ -167,7 +167,7 @@ def cuda_tag(driver_index_url: str = "") -> str:
 # later as an undefined-symbol ImportError that reads like a corrupt install.
 # So the wheel is resolved here and pip is given one URL it cannot argue with.
 ENGINE_PACKAGE = "exllamav3"
-ENGINE_VERSION = "1.7.2"
+ENGINE_VERSION = "1.7.4"
 ENGINE_RELEASE = ("https://github.com/turboderp-org/exllamav3/releases/download/"
                   f"v{ENGINE_VERSION}/")
 
@@ -216,7 +216,15 @@ ENGINE_WHEELS_PREV = ENGINE_WHEELS
 # context, dense arms parity, fleet measured). v1.7.0 stays resolvable so the
 # rollback wheel - kept in wheels/ - can be reinstalled offline.
 ENGINE_VERSION_ROLLBACK = "1.7.0"
+# Local (2026-12-19): engine moved to 1.7.4 (Muse-Glimmer quants pin >=1.7.4;
+# 1.7.3 fixed RTX 3090 long-context prefill regressions measured on 1.7.2).
+# v1.7.2 stays resolvable so its rollback wheel - kept in wheels/ - reinstalls
+# offline. Its cu132 asset matrix is identical to ENGINE_WHEELS (verified
+# 2026-12-19 against the v1.7.4 release list; 1.7.2 published the same set).
+ENGINE_VERSION_ROLLBACK2 = "1.7.2"
+ENGINE_WHEELS_ROLLBACK2 = ENGINE_WHEELS
 ENGINE_TABLES = {ENGINE_VERSION: ENGINE_WHEELS, ENGINE_VERSION_ROLLBACK: ENGINE_WHEELS,
+                 ENGINE_VERSION_ROLLBACK2: ENGINE_WHEELS_ROLLBACK2,
                  ENGINE_VERSION_PREV: ENGINE_WHEELS_PREV,
                  ENGINE_VERSION_LEGACY: ENGINE_WHEELS_LEGACY}
 
