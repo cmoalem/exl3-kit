@@ -1,3 +1,28 @@
+> **Personal fork — not the upstream kit.** This repository is a fork of
+> [MiaAI-Lab's Qwen3.8-27B kit](https://github.com/MiaAI-Lab/Qwen3.8-27B-16gb-NVIDIA-GPUs-one-click-install)
+> (base commit `bbb11db`, MIT, (c) 2026 Mia'a AI Lab) with the
+> [Qwen4-35B kit](https://github.com/MiaAI-Lab/Qwen4-35B-NVIDIA-GPUs-one-click-install) folded in and
+> extended for **Muse-Glimmer-1.5-30B** and **parallel streams**. Not affiliated with or endorsed by
+> MiaAI-Lab or turboderp. Credits, licences and exact model pins: [CREDITS.md](CREDITS.md) and
+> [docs/MODEL-PINS.md](docs/MODEL-PINS.md).
+>
+> **What this fork adds**
+> - MuseGlimmer recipient-format chat (`to=self` reasoning / `to=user|commentary` content, `<|eot|>`
+>   turn stop, streaming state machine, `<|patch|>` image slot, `enable_thinking:false` ->
+>   `reasoning_effort:"low"`).
+> - MuseGlimmer tool calling (`<atem:function_calls>` recipient blocks, stream + block, forced
+>   `tool_choice` retry).
+> - DFlash-2 / block-drafter knobs: `EXL3_DRAFT_TOKENS=N`, `EXL3_DYNAMIC_DRAFT=0`.
+> - **Parallel streams**: `--parallel N` (env `EXL3_PARALLEL`) -> one `_Engine` driver thread replaces
+>   `gen_lock`, engine `-ambs N` + `Generator(max_batch_size=N)`, per-request `_JobHandle`.
+>   Measured 4 x 254.7k-token prompts (1.02M tokens) concurrently on one 24 GB RTX 3090.
+> - ExLlamaV3 **1.7.4** pins + rollback wheel table (1.7.2 / 1.7.0); `cached_tokens` reporting;
+>   thinking split + note; repetition penalty passthrough; optional loop-stop (the first five of
+>   these are upstream since MiaAI v1.5).
+> - Docs: [docs/MUSE-GLIMMER.md](docs/MUSE-GLIMMER.md) - [docs/PARALLEL-STREAMS.md](docs/PARALLEL-STREAMS.md) - [docs/MODEL-PINS.md](docs/MODEL-PINS.md)
+>
+> The rest of this README is the upstream kit's documentation.
+
 <h1 align="center">Qwen4-35B-A3B on 12-32 GB Nvidia GPUs one-click install for Windows / Linux</h1>
 
 <p align="center">

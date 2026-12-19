@@ -1,0 +1,33 @@
+# Example systemd --user unit for the Muse-Glimmer EXL3 arm (RTX 3090 24 GB).
+# Copy to ~/.config/systemd/user/exl3-muse.service and adjust the paths.
+[Unit]
+Description=EXL3 Muse-Glimmer-1.5-30B 4.0bpw (dense, 6bpw vision) on :8888
+After=network-online.target
+Conflicts=exl3.service
+StartLimitBurst=3
+StartLimitIntervalSec=600
+
+[Service]
+Type=simple
+WorkingDirectory=%h/exl3-kit
+Environment=HOME=%h
+Environment=CUDA_VISIBLE_DEVICES=0
+Environment=PATH=%h/exl3-kit/.venv/bin:/usr/local/bin:/usr/bin:/bin
+Environment=LOOP_STOP=0
+Environment=REP_PEN=1.05
+ExecStartPre=/bin/sh -c 'test -f /mnt/data/models/hf/Muse-Glimmer-1.5-30B-EXL3-4.0bpw/config.json'
+ExecStartPre=/bin/sh -c 'test -f /mnt/data/models/hf/Muse-Glimmer-1.5-30B-assistant-EXL3-4.0bpw-mixed/model.safetensors'
+ExecStart=%h/exl3-kit/.venv/bin/python -u tools/serve_openai.py \
+  --model /mnt/data/models/hf/Muse-Glimmer-1.5-30B-EXL3-4.0bpw \
+  --model_id muse-glimmer-1.5-30b-exl3-4.0bpw \
+  --host 0.0.0.0 --port 8888 \
+  --cache_size 1048576 --parallel 4 --grid_size 23.3 --cache_quant 4 \
+  --draft_model /mnt/data/models/hf/Muse-Glimmer-1.5-30B-assistant-EXL3-4.0bpw-mixed \
+  --progress_every 1.0 --harness_port 3080 --ui off
+Restart=on-failure
+RestartSec=15
+TimeoutStopSec=120
+LimitNOFILE=1048576
+
+[Install]
+WantedBy=default.target
