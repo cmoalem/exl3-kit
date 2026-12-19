@@ -2000,7 +2000,7 @@ def main():
           + " ...", flush = True)
     generator, tokenizer, config = build_model(argv, use_draft = use_draft,
                                                max_batch_size = PARALLEL)
-    stats["context_length"] = int(args.cache_size)
+    stats["context_length"] = int(args.cache_size) // max(1, PARALLEL)
     engine = _Engine(generator)
     if args.vision == "auto":
         print(" == loading vision tower (images) ...", flush = True)
