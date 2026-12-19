@@ -60,7 +60,7 @@ Launch (from repo root; 16 GB NVIDIA recipe):
   .venv/bin/python tools/serve_openai.py \
       -m models/Qwen4-35B-A3B-EXL3-2.0bpw -gs 14.7 -cs 262144 -cq 4 --port 8888
 """
-import argparse, asyncio, atexit, json, os, re, sys, time, threading, uuid
+import argparse, asyncio, atexit, json, os, queue, re, sys, time, threading, uuid
 import token_budget          # tools/token_budget.py: cache-fit clamp on max_tokens
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from aiohttp import web
@@ -70,7 +70,11 @@ DRAFT_DIR = "mtp"   # default drafting method: MTP head (no external draft model
 PORT = 8888
 MODEL_ID = "qwen4-35b-a3b-exl3-2.0bpw"
 
-gen_lock = threading.Lock()          # serialize generation (batch-1 draft)
+# Local (2026-12-20): parallel streams.  One _Engine driver thread owns the
+# Generator and fans iterate() results out per job (see _Engine below);
+# --parallel N lets up to N jobs share the GPU as one exllamav3 batch.
+engine = None                        # the _Engine driver, created in main()
+PARALLEL = 1                         # jobs the engine may run at once (--parallel)
 vision = {"model": None, "max_pixels": 1048576, "reason": "not loaded"}
 IMAGE_TRIPLE = "<|vision_start|><|image_pad|><|vision_end|>"   # what the chat template emits per image
 stats_lock = threading.Lock()
@@ -127,7 +131,7 @@ def _report_request(rid, streaming, prompt_toks, out_toks, attempt, retried,
     Rates come from the engine's EOS result dict, which measures stages on
     the GPU side: time_prefill = first prefill -> first token, time_generate
     = first -> last token, time_enqueued = the in-engine queue. None of them
-    include the wait for gen_lock (requests are serialized), which is why
+    include the wait for the engine queue (serialized before --parallel), which is why
     `wall` - measured around the whole iterate loop, lock wait included - is
     the only number that grows under concurrency. A cancelled job never
     receives the EOS dict (generator.cancel drops it), so after a cancel the
@@ -216,7 +220,7 @@ class _LiveProgress:
         self.last = time.time()
 
     def queued(self, wait):
-        """Called the moment gen_lock is finally held. The generation's clock
+        """Called the moment the job is submitted to the engine. The clock
         starts here either way: prefill is the next thing the engine does once
         the lock is ours, so t_phase set now covers the WHOLE phase - matching
         the summary's engine-side time_prefill - rather than starting at the
@@ -260,6 +264,147 @@ class _LiveProgress:
             tps = _rate(self.toks, now - self.t_phase)
             self._say(f"decoding, {self.toks} tok"
                       + (f" ({tps} tok/s)" if tps is not None else ""))
+
+
+_JOB_END = object()   # sentinel pushed to a job handle when its job is over
+
+
+class _JobHandle:
+    """One request's view of its job inside the engine driver.
+
+    The driver thread puts every iterate() result that belongs to this job
+    into `q`; finish() queues the end sentinel, fail() an exception.  The
+    request thread is the only reader (blocking get with a short timeout so
+    it can still notice the client hanging up).
+    """
+
+    __slots__ = ("q", "cancelled")
+
+    def __init__(self):
+        self.q = queue.Queue()
+        self.cancelled = False
+
+    def put(self, r):
+        self.q.put(r)
+
+    def fail(self, exc):
+        self.q.put(exc)
+        self.finish()
+
+    def finish(self):
+        self.q.put(_JOB_END)
+
+    def get(self, timeout = None):
+        try:
+            return self.q.get(timeout = timeout)
+        except queue.Empty:
+            return None
+
+
+class _Engine:
+    """Single thread that drives generator.iterate() for every active job.
+
+    exllamav3 runs several Jobs as one batch, but iterate() returns ONE stream
+    of result dicts covering all active jobs, so exactly one thread may call
+    it.  Requests submit their Job here and read only their own results from
+    a _JobHandle; the driver does enqueue -> cancel sweep -> one iterate()
+    pass -> fan-out.
+
+    --parallel N sets Generator.max_batch_size and (via -ambs N) the cache's
+    state-slot count.  Jobs beyond the slot count, or that need more free
+    cache pages than exist, wait in the engine's own pending queue
+    (Generator.iterate_start_jobs) until a slot/page frees.  With --parallel
+    1 this is the same FIFO one-at-a-time behaviour gen_lock gave.
+    """
+
+    def __init__(self, generator):
+        self.generator = generator
+        self.cv = threading.Condition()
+        self.incoming = []                   # [(job, handle)] not yet enqueued
+        self.handles = {}                    # job -> handle of active jobs
+        self.closed = False
+        self.gpu_lock = threading.RLock()    # vision embedding shares the GPU
+        self.thread = threading.Thread(target = self._run, name = "exl3-engine",
+                                       daemon = True)
+        self.thread.start()
+
+    # ---- request side --------------------------------------------------
+    def submit(self, job, handle):
+        with self.cv:
+            if self.closed:
+                handle.fail(RuntimeError("engine closed"))
+                return
+            self.incoming.append((job, handle))
+            self.cv.notify()
+
+    def busy(self):
+        with self.cv:
+            return bool(self.incoming or self.handles)
+
+    def active(self):
+        with self.cv:
+            return len(self.handles)
+
+    # ---- driver ----------------------------------------------------------
+    def _run(self):
+        while True:
+            with self.cv:
+                while not self.incoming and not self.handles and not self.closed:
+                    self.cv.wait()
+                if self.closed and not self.incoming and not self.handles:
+                    return
+                incoming, self.incoming = self.incoming, []
+            for job, handle in incoming:
+                try:
+                    self.generator.enqueue(job)
+                except Exception as e:       # admission refused (too big for the cache)
+                    handle.fail(e)
+                    continue
+                with self.cv:
+                    self.handles[job] = handle
+            # client hung up / Stop: drop the job first, then wake its consumer
+            gone = []
+            with self.cv:
+                for job, handle in list(self.handles.items()):
+                    if handle.cancelled:
+                        gone.append((job, handle))
+                        self.handles.pop(job, None)
+            for job, handle in gone:
+                try:
+                    self.generator.cancel(job)
+                except Exception:            # noqa: BLE001  (best effort)
+                    pass
+                handle.finish()
+            with self.cv:
+                if not self.handles:
+                    continue
+            try:
+                with self.gpu_lock:
+                    results = self.generator.iterate()
+            except Exception as e:           # noqa: BLE001
+                # the shared loop died: every job on it fails with that error
+                with self.cv:
+                    hs = list(self.handles.values())
+                    self.handles.clear()
+                for h in hs:
+                    h.fail(e)
+                continue
+            for r in results:
+                job = r.get("job")
+                with self.cv:
+                    handle = self.handles.get(job)
+                if handle is None:
+                    continue
+                if r.get("stage") == "error":
+                    with self.cv:
+                        self.handles.pop(job, None)
+                    handle.fail(r.get("error") or RuntimeError("engine error"))
+                    continue
+                handle.put(r)
+                if r.get("eos"):
+                    with self.cv:
+                        self.handles.pop(job, None)
+                    handle.finish()
 
 
 TOOL_CALL_OPEN = "<tool_call>"
@@ -504,7 +649,7 @@ def _ensure_hf_tokenizer(tokenizer, model_dir):
             model_dir, trust_remote_code = True)
 
 
-def build_model(argv, use_draft = True):
+def build_model(argv, use_draft = True, max_batch_size = None):
     from argparse import ArgumentParser
 
     # The one-time JIT build of the CUDA extension can look like a hang;
@@ -549,10 +694,12 @@ def build_model(argv, use_draft = True):
             # caps it; EXL3_DYNAMIC_DRAFT=0 turns the confidence gate off.
             **({"num_draft_tokens": int(os.environ["EXL3_DRAFT_TOKENS"])}
                if os.environ.get("EXL3_DRAFT_TOKENS") else {}),
+            **({"max_batch_size": max_batch_size} if max_batch_size else {}),
         )
     else:
         model, config, cache, tokenizer = model_init.init(args, progress = True)
-        generator = Generator(model, cache, tokenizer)
+        generator = Generator(model, cache, tokenizer,
+                              **({"max_batch_size": max_batch_size} if max_batch_size else {}))
     _ensure_hf_tokenizer(tokenizer, getattr(config, "directory", None))
     return generator, tokenizer, config
 
@@ -1034,8 +1181,8 @@ def generate_full(generator, tokenizer, messages, max_tokens, temperature,
             raise ValueError(f"this server is running text-only ({vision['reason']}); "
                              "remove the image or restart with VISION=auto")
         images = [decode_image(u) for u in image_urls]
-        # GPU work: keep it out of the way of a running generation.
-        with gen_lock:
+        # GPU work shares the card with the engine's iterate() loop.
+        with engine.gpu_lock:
             embeddings = [vm.get_image_embeddings(tokenizer = tokenizer, image = img)
                           for img in images]
         rendered = tokenizer.hf_render_chat_template(
@@ -1104,52 +1251,56 @@ def generate_full(generator, tokenizer, messages, max_tokens, temperature,
         prefill_seen = 0
         eos = {}      # engine per-stage timings, filled from the final EOS result
         live = _LiveProgress(_req_tag(rid, streaming), prompt_toks)
-        t0 = time.time()   # before the lock: wall must include waiting for it
-        with gen_lock:
-            live.queued(time.time() - t0)
-            generator.enqueue(job)
-            while generator.num_remaining_jobs():
-                # Stop has to reach the GPU, not just the socket. One check per
-                # decode step is a few milliseconds of latency and releases the
-                # job's cache pages immediately, so the next request is not
-                # queued behind a reply nobody is reading any more.
-                if should_stop is not None and should_stop():
-                    generator.cancel(job)
+        t0 = time.time()   # before submit: wall must include the wait for the engine
+        handle = _JobHandle()
+        engine.submit(job, handle)
+        live.queued(time.time() - t0)
+        while True:
+            r = handle.get(timeout = 0.1)
+            if r is None:
+                # Nothing new; the request thread is what watches for Stop.
+                # Setting the flag is enough: the driver cancels the job on
+                # its next pass and ends this handle (next result is _JOB_END).
+                if should_stop is not None and should_stop() and not handle.cancelled:
+                    handle.cancelled = True
                     reason = "cancelled"
-                    break
-                for r in generator.iterate():
-                    if r.get("stage") == "prefill":
-                        curr = int(r.get("curr_progress") or 0)
-                        live.prefill(curr)
-                        if curr > prefill_seen:
-                            _bump_stats(prompt=curr - prefill_seen)
-                            prefill_seen = curr
-                    elif _result_new_tokens(r):
-                        n = _result_new_tokens(r)
-                        _bump_stats(completion=n)
-                        live.decode(n)
-                    chunk = r.get("text", "")
-                    if chunk:
-                        text += chunk
-                        if on_text is not None:
-                            on_text(chunk)
-                    if r.get("eos"):
-                        reason = r.get("eos_reason", reason)
-                        # The EOS dict is the only place the engine reports
-                        # per-stage timings, and it is only sent on a natural
-                        # finish: cancel() drops it, hence the empty-dict
-                        # fallback path in _report_request.
-                        eos = {
-                            "time_prefill": float(r.get("time_prefill") or 0.0),
-                            "time_generate": float(r.get("time_generate") or 0.0),
-                            "time_enqueued": float(r.get("time_enqueued") or 0.0),
-                            "new_tokens": int(r.get("new_tokens") or 0),
-                            "cached_tokens": int(r.get("cached_tokens") or 0),
-                            "accepted_draft_tokens": int(r.get("accepted_draft_tokens") or 0),
-                            "rejected_draft_tokens": int(r.get("rejected_draft_tokens") or 0),
-                        }
-            if reason != "cancelled" and prefill_seen < prompt_toks:
-                _bump_stats(prompt=prompt_toks - prefill_seen)
+                continue
+            if r is _JOB_END:
+                break
+            if isinstance(r, Exception):
+                raise r
+            if r.get("stage") == "prefill":
+                curr = int(r.get("curr_progress") or 0)
+                live.prefill(curr)
+                if curr > prefill_seen:
+                    _bump_stats(prompt=curr - prefill_seen)
+                    prefill_seen = curr
+            elif _result_new_tokens(r):
+                n = _result_new_tokens(r)
+                _bump_stats(completion=n)
+                live.decode(n)
+            chunk = r.get("text", "")
+            if chunk:
+                text += chunk
+                if on_text is not None:
+                    on_text(chunk)
+            if r.get("eos"):
+                reason = r.get("eos_reason", reason)
+                # The EOS dict is the only place the engine reports
+                # per-stage timings, and it is only sent on a natural
+                # finish: cancel() drops it, hence the empty-dict
+                # fallback path in _report_request.
+                eos = {
+                    "time_prefill": float(r.get("time_prefill") or 0.0),
+                    "time_generate": float(r.get("time_generate") or 0.0),
+                    "time_enqueued": float(r.get("time_enqueued") or 0.0),
+                    "new_tokens": int(r.get("new_tokens") or 0),
+                    "cached_tokens": int(r.get("cached_tokens") or 0),
+                    "accepted_draft_tokens": int(r.get("accepted_draft_tokens") or 0),
+                    "rejected_draft_tokens": int(r.get("rejected_draft_tokens") or 0),
+                }
+        if reason != "cancelled" and prefill_seen < prompt_toks:
+            _bump_stats(prompt=prompt_toks - prefill_seen)
         attempt = {"eos": eos, "wall": time.time() - t0}
         return job
 
@@ -1242,7 +1393,9 @@ async def health(request):
     with stats_lock:
         return web.json_response({
             "ok": True,
-            "busy": gen_lock.locked(),
+            "busy": engine.busy() if engine is not None else False,
+            "active_jobs": engine.active() if engine is not None else 0,
+            "parallel": PARALLEL,
             "backend": "exl3",
             "prompt_tokens_total": stats["prompt_tokens_total"],
             "completion_tokens_total": stats["completion_tokens_total"],
@@ -1765,7 +1918,7 @@ def mount_landing(app, args):
 
 
 def main():
-    global MODEL_DIR, DRAFT_DIR, PORT, MODEL_ID, PROGRESS_EVERY
+    global MODEL_DIR, DRAFT_DIR, PORT, MODEL_ID, PROGRESS_EVERY, engine, PARALLEL
     _quiet_triton()
     ap = argparse.ArgumentParser()
     ap.add_argument("-m", "--model", default = MODEL_DIR)
@@ -1813,9 +1966,16 @@ def main():
                     help = "seconds between live ' .. ' progress lines per "
                            "phase while a request runs; 0 disables them (the "
                            "end-of-request ' == stats' line always prints)")
+    ap.add_argument("--parallel", type = int,
+                    default = max(1, int(os.environ.get("EXL3_PARALLEL", "1") or 1)),
+                    help = "concurrent generations sharing the GPU as one "
+                           "exllamav3 batch (engine -ambs N). 1 = serialized. "
+                           "N needs --cache_size for N prompts + budgets and "
+                           "one state slot per job")
     args = ap.parse_args()
     MODEL_ID = (args.model_id or os.path.basename(os.path.normpath(args.model))).strip().lower() or MODEL_ID
     PROGRESS_EVERY = args.progress_every
+    PARALLEL = max(1, int(args.parallel))
     _cap_process_vram(args.grid_size)
     _draft = args.draft_model.lower()
     use_mtp = _draft == "mtp"
@@ -1830,13 +1990,18 @@ def main():
         argv += ["-cq", args.cache_quant]
     if args.cpu_cache_size:
         argv += ["-ccs", str(args.cpu_cache_size)]
+    if PARALLEL > 1:
+        # cache state slots (SWA rings) and the batch ceiling on the engine side
+        argv += ["-ambs", str(PARALLEL)]
 
     print(f" == loading {args.model}"
           + (" + MTP head" if use_mtp else
              (f" + draft {args.draft_model}" if use_draft else " (no draft)"))
           + " ...", flush = True)
-    generator, tokenizer, config = build_model(argv, use_draft = use_draft)
+    generator, tokenizer, config = build_model(argv, use_draft = use_draft,
+                                               max_batch_size = PARALLEL)
     stats["context_length"] = int(args.cache_size)
+    engine = _Engine(generator)
     if args.vision == "auto":
         print(" == loading vision tower (images) ...", flush = True)
         load_vision(config, args.image_max_pixels)
@@ -1871,6 +2036,8 @@ def main():
             f"  http://127.0.0.1:{args.port}/v1",
             f"  model: {MODEL_ID}"[:inner],
             "  OpenAI-compatible  |  API key: local",
+            (f"  Parallel: up to {PARALLEL} jobs at once" if PARALLEL > 1 else
+             "  Parallel: 1 (requests serialized)"),
             ("  Images: ON  (max %.1f MP per image)" % (vision["max_pixels"] / 1e6))
             if vision["model"] is not None else "  Images: off (text only)",
             (f"  Chat: http://127.0.0.1:{args.harness_port}/  (harness)"[:inner]
