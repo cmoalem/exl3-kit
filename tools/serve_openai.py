@@ -542,7 +542,13 @@ def build_model(argv, use_draft = True):
             # window when estimated acceptance falls below draft_confidence (0.4).
             # Burn-in (64 labels) = full window, so initial behavior is unchanged.
             # A/B 2026-11-25 on the dense B27 kit: +23% @33k, +43% @64k, neutral short.
-            dynamic_draft_tokens = True,
+            dynamic_draft_tokens = os.environ.get("EXL3_DYNAMIC_DRAFT", "1") != "0",
+            # Local (2026-12-19): draft-depth knobs for block drafters (DFlash2).
+            # The kit never passed num_draft_tokens, so a DFlash2 drafter (default
+            # block_size-1) drafted its whole block every round. EXL3_DRAFT_TOKENS=N
+            # caps it; EXL3_DYNAMIC_DRAFT=0 turns the confidence gate off.
+            **({"num_draft_tokens": int(os.environ["EXL3_DRAFT_TOKENS"])}
+               if os.environ.get("EXL3_DRAFT_TOKENS") else {}),
         )
     else:
         model, config, cache, tokenizer = model_init.init(args, progress = True)
@@ -652,7 +658,12 @@ def normalize_messages(messages):
                     except ValueError:
                         args = {}
                 fn["arguments"] = args
-                calls.append({"function": fn})
+                # Local (2026-12-19): keep the id - recipient templates resolve a
+                # tool message name through it (message.tool_call_id == tc.id).
+                c2 = {"function": fn}
+                if c.get("id") is not None:
+                    c2["id"] = c.get("id")
+                calls.append(c2)
             m["tool_calls"] = calls
         out.append(m)
     return out
@@ -692,6 +703,61 @@ def split_recipient(text):
         (reasoning if rcpt == "self" else content).append(body)
     return ("\n\n".join(x for x in reasoning if x).strip(),
             "\n\n".join(x for x in content if x).strip())
+
+
+# Local (2026-12-19): recipient-format tool calls (MuseGlimmer). The model calls a
+# function by addressing it as the recipient: ` to=<function><|message|><atem:function_calls>
+# <atem:invoke name="...">...`. The template renders OpenAI `tools` and tool history
+# itself; this is the parse side (OpenAI `tool_calls` out of the atem block).
+_ATEM_PARAM = re.compile(r'<atem:parameter name="([^"]*)">(.*?)</atem:parameter>', re.S)
+
+
+def _atem_value(raw):
+    """One atem:parameter text -> JSON type where unambiguous (the template writes
+    lists/objects as JSON and literals as true/false/null; else the string stays)."""
+    v = raw
+    if v == "true": return True
+    if v == "false": return False
+    if v == "null": return None
+    if v[:1] in "[{":
+        try:
+            return json.loads(v)
+        except Exception:                            # noqa: BLE001
+            return v
+    return v
+
+
+def parse_recipient_tool_call(name, body, tool_schemas = None):
+    """One recipient block addressed to a function -> OpenAI tool_call dict."""
+    args = {}
+    for pm in _ATEM_PARAM.finditer(body):
+        args[pm.group(1)] = _atem_value(pm.group(2))
+    if tool_schemas:
+        schema = tool_schemas.get(name)
+        if schema:
+            strs = {k: v for k, v in args.items() if isinstance(v, str)}
+            args.update(coerce_tool_args(strs, schema))
+    return {"id": f"call_{uuid.uuid4().hex[:12]}", "type": "function",
+            "function": {"name": name, "arguments": json.dumps(args)}}
+
+
+def split_recipient_answer(text, tool_schemas = None):
+    """(reasoning, content, calls) for recipient-format answers: to=self is
+    reasoning, to=user/commentary is content, any other recipient is a tool call."""
+    reasoning, content, calls = [], [], []
+    for m in _RECIPIENT_BLOCK.finditer(text):
+        rcpt, body = m.group(1), m.group(2).strip("\n")
+        if rcpt == "self":
+            reasoning.append(body)
+        elif rcpt in ("user", "commentary"):
+            content.append(body)
+        elif "<atem:" in body or (tool_schemas and rcpt in tool_schemas):
+            calls.append(parse_recipient_tool_call(rcpt, body, tool_schemas))
+        else:
+            content.append(body)          # unknown recipient without atem: keep as text
+    return ("\n\n".join(x for x in reasoning if x).strip(),
+            "\n\n".join(x for x in content if x).strip(),
+            calls)
 
 
 def split_reasoning(text, started_in_think = True):
@@ -1094,7 +1160,10 @@ def generate_full(generator, tokenizer, messages, max_tokens, temperature,
         # Forced tool_choice is a prompt nudge; at temperature > 0 the model can
         # occasionally skip the call. One greedy retry makes it deterministic -
         # but not after a cancel, or Stop would start a second generation.
-        if reason != "cancelled" and forced_choice and not parse_tool_calls(text, schemas)[1]:
+        _got_calls = (split_recipient_answer(text, schemas)[2]
+                      if recipient_model(tokenizer)
+                      else parse_tool_calls(text, schemas)[1])
+        if reason != "cancelled" and forced_choice and not _got_calls:
             temperature = 0.0
             job = run_once()
             retried = True
@@ -1115,14 +1184,20 @@ def generate_full(generator, tokenizer, messages, max_tokens, temperature,
     # receives one reply.
     _report_request(rid, streaming, prompt_toks, out_toks, attempt, retried,
                     reason == "cancelled")
-    content, calls = parse_tool_calls(text, schemas)
+    if recipient_model(tokenizer):
+        # Local (2026-12-19): recipient-format answers carry tool calls in the
+        # recipient route (to=<function><|message|> ...atem...); the Qwen
+        # <tool_call> parser and split_reasoning would fold it into content.
+        reasoning, content, calls = split_recipient_answer(text, schemas)
+    else:
+        content, calls = parse_tool_calls(text, schemas)
+        reasoning, content = split_reasoning(content, enable_thinking)
     if calls:
         finish = "tool_calls"
     else:
         finish = {"max_new_tokens": "length", "eos": "stop",
                   "stop_condition": "stop", "banned": "content_filter",
                   "cancelled": "stop"}.get(reason, "stop")
-    reasoning, content = split_reasoning(content, enable_thinking)
     cached = int((attempt.get("eos") or {}).get("cached_tokens") or 0)
     return text, calls, finish, prompt_toks, out_toks, reasoning, content, cached
 
@@ -1354,6 +1429,11 @@ async def chat_completions(request):
         # state machine instead of the </think> scan; see split_recipient.
         rstate = ["seek"] if recipient_model(tokenizer) else None
         RECIPIENT_EOM = "<|eom|>"
+        # Local (2026-12-19): recipient-format tool calls — the block addressed to
+        # a function is buffered (tool_buf) until <|eom|>/<|start|> and parsed
+        # with parse_recipient_tool_call (atem); emitted as tool_calls deltas.
+        tool_name = [""]
+        tool_buf = [""]
 
         async def flush_recipient(final = False):
             """to=self -> reasoning_content; to=user/commentary -> content;
@@ -1372,9 +1452,42 @@ async def chat_completions(request):
                     if m.start() > 0:
                         pending = pending[m.start():]
                         continue
-                    rstate[0] = "self" if m.group(1) == "self" else "content"
+                    _rcpt = m.group(1)
+                    if _rcpt == "self":
+                        rstate[0] = "self"
+                    elif _rcpt in ("user", "commentary"):
+                        rstate[0] = "content"
+                    else:
+                        rstate[0] = "tool"
+                        tool_name[0] = _rcpt
+                        tool_buf[0] = ""
                     pending = pending[m.end():]
                     continue
+                if st == "tool":
+                    i_eom = pending.find(RECIPIENT_EOM)
+                    i_st = pending.find("<|start|>")
+                    cands = [(i, n) for i, n in ((i_eom, RECIPIENT_EOM),
+                                                 (i_st, "<|start|>")) if i >= 0]
+                    if cands:
+                        i, marker = min(cands)
+                        body = tool_buf[0] + pending[:i]
+                        pending = pending[i + len(marker):]
+                        await send_call(parse_recipient_tool_call(
+                            tool_name[0], body, req_schemas))
+                        tool_buf[0] = ""
+                        rstate[0] = "seek"
+                        continue
+                    if final:
+                        await send_call(parse_recipient_tool_call(
+                            tool_name[0], tool_buf[0] + pending, req_schemas))
+                        tool_buf[0] = ""
+                        pending = ""
+                        return
+                    cut = max(0, len(pending) - HOLD_BACK)
+                    if cut:
+                        tool_buf[0] += pending[:cut]
+                        pending = pending[cut:]
+                    return
                 i = pending.find(RECIPIENT_EOM)
                 if i >= 0:
                     head, pending = pending[:i], pending[i + len(RECIPIENT_EOM):]
