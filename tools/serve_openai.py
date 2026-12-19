@@ -658,6 +658,42 @@ def normalize_messages(messages):
     return out
 
 
+# Local (2026-12-19): MuseGlimmer recipient-format chat. After <|start|>assistant the
+# model replies ` to=self<|message|>...<|eom|><|start|>assistant to=user<|message|>...<|eot|>`:
+# private reasoning under to=self, the answer under to=user (to=commentary is a
+# user-visible interim update). The Qwen </think> splitter cannot see either boundary, so
+# every reply came back all-reasoning with no content - and the model, whose real
+# turn end is <|eot|> (generation_config.json eos #2, next to 200001), kept
+# generating into the next turn because Config.eos_token_id_list only has 200001.
+_RECIPIENT_HDR = re.compile(r"to=([^\s<]+)<\|message\|>")
+_RECIPIENT_BLOCK = re.compile(
+    r"to=([^\s<]+)<\|message\|>(.*?)(?=<\|eom\|>|<\|eot\|>|<\|start\|>|\Z)", re.S)
+
+
+def recipient_model(tokenizer):
+    """True for checkpoints that speak the recipient format (MuseGlimmer).
+    Plain Qwen vocabularies carry neither <|message|> nor <|eot|>."""
+    try:
+        return (tokenizer.single_id("<|message|>") is not None and
+                tokenizer.single_id("<|eot|>") is not None)
+    except Exception:                                    # noqa: BLE001
+        return False
+
+
+def split_recipient(text):
+    """(reasoning, content) of recipient-routed text, or None when the text
+    carries no recipient markup (then the Qwen </think> splitter applies unchanged)."""
+    blocks = list(_RECIPIENT_BLOCK.finditer(text))
+    if not blocks:
+        return None
+    reasoning, content = [], []
+    for m in blocks:
+        rcpt, body = m.group(1), m.group(2).strip("\n")
+        (reasoning if rcpt == "self" else content).append(body)
+    return ("\n\n".join(x for x in reasoning if x).strip(),
+            "\n\n".join(x for x in content if x).strip())
+
+
 def split_reasoning(text, started_in_think = True):
     """Split Qwen reasoning from content. Generation starts inside  thinking
     (the chat template ends with it), so text before </think> is reasoning.
@@ -666,6 +702,9 @@ def split_reasoning(text, started_in_think = True):
     content leaks private chain-of-thought into the answer. started_in_think is
     False only when thinking was off, where the answer starts immediately.
     Returns (reasoning, content) with markers stripped."""
+    rc = split_recipient(text)
+    if rc is not None:
+        return rc
     close = text.find("</think>")
     if close >= 0:
         reasoning = text[:close]
@@ -888,6 +927,12 @@ def thinking_kwargs(tokenizer, enable_thinking, reasoning_effort):
     """
     effort_norm = str(reasoning_effort).strip().lower() if reasoning_effort is not None else ""
     if enable_thinking is False or effort_norm in ("off", "none"):
+        if recipient_model(tokenizer):
+            # Local (2026-12-19): the recipient template (MuseGlimmer) has no
+            # thinking-off switch (reasoning_effort is low/medium/high/xhigh
+            # only); "low" (Reasoning strength 8) is the closest it offers, and
+            # split_recipient still keeps the reasoning block out of content.
+            return {"reasoning_effort": "low"}
         return {"enable_thinking": False}
     return {"enable_thinking": enable_thinking, **template_effort(tokenizer, reasoning_effort)}
 
@@ -931,12 +976,26 @@ def generate_full(generator, tokenizer, messages, max_tokens, temperature,
             messages, add_generation_prompt = True,
             tools = tools,
             **thinking_kwargs(tokenizer, enable_thinking, reasoning_effort))
-        n = rendered.count(IMAGE_TRIPLE)
+        slot = IMAGE_TRIPLE
+        n = rendered.count(slot)
+        if n != len(embeddings):
+            # Local (2026-12-19): recipient-format checkpoints (MuseGlimmer)
+            # mark an image with their own image_token_id piece ("<|patch|>")
+            # instead of the Qwen "<|vision_start|>...<|vision_end|>" triple.
+            # Resolve the placeholder from config, the way the engine does.
+            try:
+                _img_id = getattr(tokenizer.config, "image_token_id", None)
+                _cand = (tokenizer.get_id_to_piece_list(True)[_img_id]
+                         if _img_id is not None else None)
+            except Exception:                        # noqa: BLE001
+                _cand = None
+            if _cand and rendered.count(_cand) == len(embeddings):
+                slot, n = _cand, rendered.count(_cand)
         if n != len(embeddings):
             raise ValueError(f"chat template rendered {n} image slot(s) for "
                              f"{len(embeddings)} image(s)")
         for e in embeddings:   # alias -> <|vision_start|> + N image tokens + <|vision_end|>
-            rendered = rendered.replace(IMAGE_TRIPLE, e.text_alias, 1)
+            rendered = rendered.replace(slot, e.text_alias, 1)
         input_ids = tokenizer.encode(rendered, encode_special_tokens = True,
                                      embeddings = embeddings)
     else:
@@ -964,6 +1023,10 @@ def generate_full(generator, tokenizer, messages, max_tokens, temperature,
         sampler = ComboSampler(temperature = temperature, top_k = top_k, top_p = top_p,
                                rep_p = rep_pen)
         stop_conditions = ["<|im_end|>", tokenizer.eos_token_id] + (stop or [])
+        # Local (2026-12-19): recipient-template turn end is <|eot|> (MuseGlimmer);
+        # without it the answer is followed by the model generating the next turn.
+        if recipient_model(tokenizer):
+            stop_conditions = stop_conditions + [tokenizer.single_id("<|eot|>")]
         job = Job(input_ids = input_ids, max_new_tokens = max_tokens,
                   stop_conditions = stop_conditions,
                   sampler = sampler, seed = seed,
@@ -1287,6 +1350,50 @@ async def chat_completions(request):
         # a reasoning block nobody asked for.
         in_think = [bool(req["enable_thinking"])]
         THINK_CLOSE = "</think>"
+        # Local (2026-12-19): recipient-format streams (MuseGlimmer) run their own
+        # state machine instead of the </think> scan; see split_recipient.
+        rstate = ["seek"] if recipient_model(tokenizer) else None
+        RECIPIENT_EOM = "<|eom|>"
+
+        async def flush_recipient(final = False):
+            """to=self -> reasoning_content; to=user/commentary -> content;
+            <|eom|> closes a block and the next recipient header is awaited."""
+            nonlocal pending
+            while True:
+                st = rstate[0]
+                if st == "seek":
+                    m = _RECIPIENT_HDR.search(pending)
+                    if m is None:
+                        if final and pending.strip():
+                            await send({"content": pending})
+                        if final:
+                            pending = ""
+                        return
+                    if m.start() > 0:
+                        pending = pending[m.start():]
+                        continue
+                    rstate[0] = "self" if m.group(1) == "self" else "content"
+                    pending = pending[m.end():]
+                    continue
+                i = pending.find(RECIPIENT_EOM)
+                if i >= 0:
+                    head, pending = pending[:i], pending[i + len(RECIPIENT_EOM):]
+                    if st == "self":
+                        if head.strip():
+                            await send({"reasoning_content": head.lstrip("\n")})
+                    elif head:
+                        await send({"content": head})
+                    rstate[0] = "seek"
+                    continue
+                cut = len(pending) if final else max(0, len(pending) - HOLD_BACK)
+                piece = pending[:cut]
+                # A whitespace-only piece must still be sent: skipping it
+                # while consuming it ate the spaces between tokens.
+                if piece:
+                    await send({"reasoning_content": piece} if st == "self"
+                               else {"content": piece})
+                pending = pending[cut:]
+                return
 
         async def send_call(c):
             nonlocal calls_emitted
@@ -1297,6 +1404,9 @@ async def chat_completions(request):
         async def flush_pending(final = False):
             """Emit everything parseable from pending; keep marker-safe tail."""
             nonlocal pending
+            if rstate is not None:
+                await flush_recipient(final)
+                return
             while True:
                 if in_think[0]:
                     close = pending.find(THINK_CLOSE)
